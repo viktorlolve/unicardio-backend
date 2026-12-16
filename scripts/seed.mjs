@@ -162,7 +162,7 @@ async function main() {
         fecha_especifica: d.fecha_especifica ?? null,
         hora_inicio: d.hora_inicio,
         hora_fin: d.hora_fin,
-        duracion_slot_minutos: d.duracion_slot_minutos ?? 30,
+        duracion_slot_minutos: d.duracion_slot_minutos ?? 45,
       });
     }
     for (const c of datos.citas) {
@@ -172,7 +172,7 @@ async function main() {
         paciente_id: c.paciente_id ?? null,
         sede_id: sedeId,
         fecha_hora: c.fecha_hora,
-        duracion_minutos: c.duracion_minutos ?? 30,
+        duracion_minutos: c.duracion_minutos ?? 45,
         estado: c.estado ?? 'disponible',
         hold_expira_en: c.hold_expira_en ?? null,
         confirmada_por: c.confirmada_por ?? null,
