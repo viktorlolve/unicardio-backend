@@ -1,0 +1,141 @@
+# Backend — UnicardioHA API
+
+API REST en Node.js + Express 5 (ESM) para la plataforma de la Unidad Cardiovascular e Hipertensión Arterial.
+
+## Ejecución
+
+```bash
+# Desde la raíz del repositorio
+npm run dev:api
+
+# O directamente en este workspace
+npm run dev
+```
+
+Por defecto escucha en `http://localhost:4000`.
+
+El endpoint de salud es `GET /health`.
+
+## Modo demo y modo PostgreSQL
+
+El backend elige el repositorio al arrancar (`src/repositories/index.js`):
+
+- **Sin `DATABASE_URL` (modo demo):** usa un store en memoria sembrado con datos de demostración (`src/data/seed.js`) con la forma de `cardiologia-schema.sql`. Los cambios se pierden al reiniciar el servidor.
+- **Con `DATABASE_URL` (modo PostgreSQL):** usa `src/repositories/postgres.js`, que mapea el esquema real de [`../cardiologia-schema.sql`](../cardiologia-schema.sql). `GET /health` reporta `modo: "postgres"`. El pool en `src/config/db.js` activa SSL para hosts remotos.
+
+Mapeos relevantes al esquema real:
+
+- Laboratorio: `tipos_estudio` con `categoria = 'laboratorio'` y parámetros derivados de `definicion_campos[].clave` (usado como `parametro_id`).
+- `estudios.estado = 'completado'` se expone como `cargado`; los resultados viven en `estudios.valores` (JSONB) y `fuera_de_rango` se calcula con `rango_min`/`rango_max`.
+- Columnas `date` (`fecha`, `fecha_inicio`, `fecha_nacimiento`) se normalizan a `YYYY-MM-DD` y la API las expone como `${fecha}T12:00:00.000Z`.
+- `documentos_clinicos.tipo`: `receta`, `orden_medica`, `referencia`, `otro`; `subido_por` guarda `usuarios.id`.
+- `usuarios.cargo` se deriva de `rol` en `src/utils/serializar.js`.
+- Errores PostgreSQL (`23505`, `23503`, `23514`, `22P02`) se traducen a respuestas HTTP claras en `src/middlewares/errorHandler.js`.
+
+> Las migraciones antiguas de `backend/migrations/` quedaron obsoletas frente a `cardiologia-schema.sql` y se retiraron.
+
+## Variables de entorno
+
+Copiar `.env.example` a `.env` y ajustar:
+
+```env
+NODE_ENV=development
+PORT=4000
+CORS_ORIGIN=http://localhost:5173
+JWT_SECRET=cambiar-por-un-secreto-largo-y-aleatorio
+JWT_EXPIRES_IN=12h
+DATABASE_URL=
+SUPABASE_URL=
+SUPABASE_SERVICE_KEY=
+SUPABASE_BUCKET=
+HOLD_MINUTOS=30
+ENABLE_JOBS=true
+```
+
+En producción `JWT_SECRET` es obligatorio y no puede ser el valor de desarrollo. La `SUPABASE_SERVICE_KEY` omite RLS y debe permanecer solo en el backend, nunca en el frontend ni en el repositorio.
+
+## Estructura
+
+```text
+src/
+├── config/env.js           Variables y validaciones de entorno
+├── config/db.js            Pool, consultas y transacciones PostgreSQL
+├── controllers/            Lógica por módulo (auth, citas, pacientes, laboratorio…)
+├── data/store.js           Store demo en memoria
+├── data/seed.js            Datos de demostración (forma de cardiologia-schema.sql)
+├── jobs/                   Expiración de holds y recordatorios
+├── middlewares/            JWT, roles y manejo centralizado de errores
+├── repositories/           index.js (selección), demo.js, postgres.js
+├── routes/                 Routers de Express
+├── services/               Integración con Supabase Storage (URLs firmadas)
+├── utils/                  Acceso, fechas, serialización y errores
+├── app.js
+└── server.js
+scripts/
+├── seed.mjs                Seed de datos de prueba en PostgreSQL real
+└── smoke.mjs               Smoke test E2E contra la API
+```
+
+## Contrato de respuestas
+
+```json
+// Éxito
+{ "datos": ... }
+
+// Error
+{ "error": "Mensaje legible", "detalles": [] }
+```
+
+Códigos usados: `200`, `201`, `400`, `401`, `403`, `404`, `409`, `500`, `502` y `503`.
+
+## Roles
+
+- `medico`: cartera propia, expedientes según visibilidad, agenda, tratamientos, documentos, laboratorio y chat.
+- `staff`: laboratorio clínico y apoyo administrativo. Ve todos los pacientes, confirma citas y carga resultados; no usa el chat clínico.
+- `paciente`: solo su perfil, citas, documentos, tratamientos, resultados y conversación con su médico regente.
+
+La regla de visibilidad del historial se valida en `src/utils/acceso.js`.
+
+## Zona horaria
+
+Las fechas se guardan en UTC y las consultas de agenda se resuelven con `America/Caracas` mediante `src/utils/fechas.js`.
+
+## Documentos y Supabase Storage
+
+Los archivos clínicos se guardan en el bucket privado configurado en `SUPABASE_BUCKET` (por defecto `documentos-clinicos`, límite 25 MB) y nunca se exponen como URLs públicas.
+
+Flujo de carga (solo médico, `POST /api/documentos/url-carga`):
+
+1. El médico solicita una URL de carga firmada indicando `paciente_id` y `nombre_archivo`; el backend valida visibilidad del paciente y devuelve `{ archivo_path, upload_url }`.
+2. El frontend sube el archivo directo a `upload_url` con `PUT` (sin service key).
+3. El médico registra el documento con `POST /api/documentos` indicando `archivo_path`. El backend valida que la ruta pertenezca al paciente (`<paciente_id>/<uuid>-<nombre>`), verifica que el objeto exista en el bucket y lo elimina si falla el registro en base de datos.
+4. Al listar (`GET /api/documentos`, `GET /pacientes/:id`), el backend devuelve `url` como URL firmada de descarga con 1 h de vigencia para los archivos del bucket; las URLs externas registradas manualmente se conservan.
+
+`GET /api/documentos/estado-storage` informa `{ archivos: boolean, max_bytes }` para que el frontend muestre el selector de archivos cuando Storage está disponible. En modo demo o sin credenciales de Storage se mantiene el registro con un enlace externo opcional.
+
+## Smoke test
+
+Con la API corriendo:
+
+```bash
+node scripts/smoke.mjs
+```
+
+Verifica login de los tres roles, dashboard, pacientes, reserva y confirmación de citas, bloqueo de doble reserva, carga de resultados con detección de valores fuera de rango, documentos, chat y la regla de visibilidad.
+
+> El smoke test **modifica los datos demo** (y en PostgreSQL crea registros reales). Reiniciar el backend restaura el seed original en modo demo.
+
+## Seed en PostgreSQL (datos de prueba)
+
+`scripts/seed.mjs` carga en la base real el mismo conjunto de datos del modo demo, adaptado a `cardiologia-schema.sql`:
+
+- Reutiliza la sede existente (`Sede principal`) y los `tipos_estudio` que ya existan por nombre; inserta los que falten.
+- Se niega a ejecutar si `usuarios` ya tiene filas, para no mezclar datos de prueba con datos reales.
+- Todo corre en una transacción: si algo falla, no deja nada a medias.
+
+```bash
+npm run seed:dry   # valida las inserciones y hace ROLLBACK
+npm run seed       # inserta y confirma (COMMIT)
+```
+
+> Solo para entornos de prueba/desarrollo. Antes de producción se deben retirar estos datos y crear usuarios reales con contraseñas nuevas.

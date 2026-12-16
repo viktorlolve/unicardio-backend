@@ -1,0 +1,1609 @@
+import { query, withTransaction } from '../config/db.js';
+import { ahoraISO, fechaDiaSQL } from '../utils/fechas.js';
+import { normalizarCedula } from '../utils/cedula.js';
+
+/**
+ * Repositorio PostgreSQL que mapea el esquema real de `cardiologia-schema.sql`
+ * al contrato interno que consumen los serializadores y controladores.
+ */
+
+const esUUID = (valor) =>
+  typeof valor === 'string' &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(valor);
+
+const iso = (valor) => {
+  if (valor === null || valor === undefined) return null;
+  if (valor instanceof Date) return valor.toISOString();
+  return new Date(valor).toISOString();
+};
+
+const normalizarJson = (valor, porDefecto) => {
+  if (valor === null || valor === undefined) return porDefecto;
+  if (typeof valor === 'string') {
+    try {
+      return JSON.parse(valor);
+    } catch {
+      return porDefecto;
+    }
+  }
+  return valor;
+};
+
+// ───────────────────────────── Usuarios ─────────────────────────────
+
+const mapUsuario = (row, incluirPassword = false) => {
+  const usuario = {
+    id: row.id,
+    email: row.email,
+    cedula: row.cedula ?? null,
+    nombre: row.nombre,
+    rol: row.rol,
+    telefono: row.telefono ?? null,
+    token_version: row.token_version,
+    activo: row.activo,
+    created_at: iso(row.created_at),
+  };
+  if (incluirPassword) usuario.password_hash = row.password_hash;
+  return usuario;
+};
+
+async function adjuntarPerfiles(usuario) {
+  if (!usuario) return null;
+  const [medicos, pacientes] = await Promise.all([
+    query(
+      `select id, user_id, especialidad, cedula_profesional, created_at
+         from medicos where user_id = $1 limit 1`,
+      [usuario.id]
+    ),
+    query(
+      `select id, user_id, medico_tratante_id, compartir_con_otros_medicos,
+              to_char(fecha_nacimiento, 'YYYY-MM-DD') as fecha_nacimiento,
+              telefono_contacto, creado_por, created_at, updated_at, eliminado_en
+         from pacientes
+        where user_id = $1 and eliminado_en is null limit 1`,
+      [usuario.id]
+    ),
+  ]);
+  const medico = medicos.rows[0]
+    ? {
+        ...medicos.rows[0],
+        especialidad: medicos.rows[0].especialidad ?? null,
+        cedula_profesional: medicos.rows[0].cedula_profesional ?? null,
+        created_at: iso(medicos.rows[0].created_at),
+      }
+    : null;
+  const paciente = pacientes.rows[0]
+    ? {
+        ...pacientes.rows[0],
+        fecha_nacimiento: pacientes.rows[0].fecha_nacimiento ?? null,
+        telefono_contacto: pacientes.rows[0].telefono_contacto ?? null,
+        creado_por: pacientes.rows[0].creado_por ?? null,
+        created_at: iso(pacientes.rows[0].created_at),
+        updated_at: iso(pacientes.rows[0].updated_at),
+        eliminado_en: iso(pacientes.rows[0].eliminado_en),
+      }
+    : null;
+  return { ...usuario, medico, paciente };
+}
+
+// ───────────────────────────── Médicos ─────────────────────────────
+
+function mapMedicoEnriquecido(row) {
+  return {
+    id: row.id,
+    user_id: row.user_id,
+    especialidad: row.especialidad ?? null,
+    cedula_profesional: row.cedula_profesional ?? null,
+    created_at: iso(row.created_at),
+    usuario: {
+      id: row.user_id,
+      email: row.u_email,
+      nombre: row.u_nombre,
+      telefono: row.u_telefono ?? null,
+      rol: row.u_rol,
+    },
+  };
+}
+
+const SQL_MEDICO = `
+  select m.id, m.user_id, m.especialidad, m.cedula_profesional, m.created_at,
+         u.email as u_email, u.nombre as u_nombre, u.telefono as u_telefono,
+         u.rol as u_rol
+    from medicos m
+    join usuarios u on u.id = m.user_id`;
+
+// ───────────────────────────── Pacientes ─────────────────────────────
+
+function mapPaciente(row) {
+  return {
+    id: row.id,
+    user_id: row.user_id,
+    medico_tratante_id: row.medico_tratante_id ?? null,
+    compartir_con_otros_medicos: row.compartir_con_otros_medicos,
+    fecha_nacimiento: row.fecha_nacimiento ?? null,
+    telefono_contacto: row.telefono_contacto ?? null,
+    creado_por: row.creado_por ?? null,
+    created_at: iso(row.created_at),
+    updated_at: iso(row.updated_at),
+    eliminado_en: iso(row.eliminado_en),
+    usuario: {
+      id: row.user_id,
+      email: row.u_email,
+      cedula: row.u_cedula ?? null,
+      nombre: row.u_nombre,
+      telefono: row.u_telefono ?? null,
+      rol: row.u_rol,
+    },
+    medico_tratante: row.m_id
+      ? {
+          id: row.m_id,
+          user_id: row.m_user_id,
+          especialidad: row.m_especialidad ?? null,
+          cedula_profesional: row.m_cedula_profesional ?? null,
+          created_at: iso(row.m_created_at),
+          usuario: {
+            id: row.m_user_id,
+            email: row.m_email,
+            nombre: row.m_nombre,
+            telefono: row.m_telefono ?? null,
+            rol: row.m_rol,
+          },
+        }
+      : null,
+  };
+}
+
+const SQL_PACIENTE = `
+  select p.id, p.user_id, p.medico_tratante_id, p.compartir_con_otros_medicos,
+         to_char(p.fecha_nacimiento, 'YYYY-MM-DD') as fecha_nacimiento,
+         p.telefono_contacto, p.creado_por, p.created_at, p.updated_at,
+         p.eliminado_en,
+         u.email as u_email, u.cedula as u_cedula, u.nombre as u_nombre,
+         u.telefono as u_telefono, u.rol as u_rol,
+         m.id as m_id, m.user_id as m_user_id, m.especialidad as m_especialidad,
+         m.cedula_profesional as m_cedula_profesional, m.created_at as m_created_at,
+         mu.email as m_email, mu.nombre as m_nombre, mu.telefono as m_telefono,
+         mu.rol as m_rol
+    from pacientes p
+    join usuarios u on u.id = p.user_id
+    left join medicos m on m.id = p.medico_tratante_id
+    left join usuarios mu on mu.id = m.user_id`;
+
+async function buscarPacientePorId(id) {
+  if (!esUUID(id)) return null;
+  const { rows } = await query(
+    `${SQL_PACIENTE} where p.id = $1 and p.eliminado_en is null`,
+    [id]
+  );
+  return rows[0] ? mapPaciente(rows[0]) : null;
+}
+
+// ─────────────────── Historia clínica base (ficha técnica) ───────────────────
+
+function mapHistoriaClinica(row) {
+  return {
+    id: row.id,
+    paciente_id: row.paciente_id,
+    tipo_sangre: row.tipo_sangre ?? null,
+    alergias: row.alergias ?? null,
+    antecedentes_personales: row.antecedentes_personales ?? null,
+    antecedentes_familiares: row.antecedentes_familiares ?? null,
+    factores_riesgo: normalizarJson(row.factores_riesgo, []),
+    actualizado_por: row.actualizado_por ?? null,
+    created_at: iso(row.created_at),
+    updated_at: iso(row.updated_at),
+  };
+}
+
+async function buscarHistoriaBase(pacienteId) {
+  if (!esUUID(pacienteId)) return null;
+  const { rows } = await query(
+    `select id, paciente_id, tipo_sangre, alergias,
+            antecedentes_personales, antecedentes_familiares,
+            factores_riesgo, actualizado_por, created_at, updated_at
+       from historia_clinica_base
+      where paciente_id = $1`,
+    [pacienteId]
+  );
+  return rows[0] ? mapHistoriaClinica(rows[0]) : null;
+}
+
+// ───────────────────────────── Citas ─────────────────────────────
+
+function mapCita(row) {
+  return {
+    id: row.id,
+    medico_id: row.medico_id,
+    paciente_id: row.paciente_id ?? null,
+    sede_id: row.sede_id,
+    fecha_hora: iso(row.fecha_hora),
+    duracion_minutos: row.duracion_minutos,
+    estado: row.estado,
+    hold_expira_en: iso(row.hold_expira_en),
+    confirmada_por: row.confirmada_por ?? null,
+    confirmada_en: iso(row.confirmada_en),
+    motivo_consulta: row.motivo_consulta ?? null,
+    creado_por: row.creado_por ?? null,
+    created_at: iso(row.created_at),
+    updated_at: iso(row.updated_at),
+    eliminado_en: iso(row.eliminado_en),
+    sede: {
+      id: row.sede_id,
+      nombre: row.s_nombre,
+      direccion: row.s_direccion ?? null,
+      telefono: row.s_telefono ?? null,
+      created_at: iso(row.s_created_at),
+    },
+    medico: {
+      id: row.medico_id,
+      user_id: row.m_user_id,
+      especialidad: row.m_especialidad ?? null,
+      cedula_profesional: row.m_cedula_profesional ?? null,
+      created_at: iso(row.m_created_at),
+      usuario: {
+        id: row.m_user_id,
+        email: row.mu_email,
+        nombre: row.mu_nombre,
+        telefono: row.mu_telefono ?? null,
+        rol: row.mu_rol,
+      },
+    },
+    paciente:
+      row.paciente_id && row.p_user_id
+        ? {
+            id: row.paciente_id,
+            user_id: row.p_user_id,
+            medico_tratante_id: row.p_medico_tratante_id ?? null,
+            compartir_con_otros_medicos: row.p_compartir,
+            fecha_nacimiento: row.p_fecha_nacimiento ?? null,
+            telefono_contacto: row.p_telefono_contacto ?? null,
+            creado_por: row.p_creado_por ?? null,
+            created_at: iso(row.p_created_at),
+            updated_at: iso(row.p_updated_at),
+            eliminado_en: null,
+            medico_tratante: null,
+            usuario: {
+              id: row.p_user_id,
+              email: row.pu_email,
+              nombre: row.pu_nombre,
+              telefono: row.pu_telefono ?? null,
+              rol: row.pu_rol,
+            },
+          }
+        : null,
+  };
+}
+
+const SQL_CITA = `
+  select c.id, c.medico_id, c.paciente_id, c.sede_id, c.fecha_hora,
+         c.duracion_minutos, c.estado, c.hold_expira_en, c.confirmada_por,
+         c.confirmada_en, c.motivo_consulta, c.creado_por, c.created_at,
+         c.updated_at, c.eliminado_en,
+         s.nombre as s_nombre, s.direccion as s_direccion,
+         s.telefono as s_telefono, s.created_at as s_created_at,
+         m.user_id as m_user_id, m.especialidad as m_especialidad,
+         m.cedula_profesional as m_cedula_profesional, m.created_at as m_created_at,
+         mu.email as mu_email, mu.nombre as mu_nombre, mu.telefono as mu_telefono,
+         mu.rol as mu_rol,
+         p.user_id as p_user_id, p.medico_tratante_id as p_medico_tratante_id,
+         p.compartir_con_otros_medicos as p_compartir,
+         to_char(p.fecha_nacimiento, 'YYYY-MM-DD') as p_fecha_nacimiento,
+         p.telefono_contacto as p_telefono_contacto, p.creado_por as p_creado_por,
+         p.created_at as p_created_at, p.updated_at as p_updated_at,
+         pu.email as pu_email, pu.nombre as pu_nombre, pu.telefono as pu_telefono,
+         pu.rol as pu_rol
+    from citas c
+    join sedes s on s.id = c.sede_id
+    join medicos m on m.id = c.medico_id
+    join usuarios mu on mu.id = m.user_id
+    left join pacientes p on p.id = c.paciente_id
+    left join usuarios pu on pu.id = p.user_id`;
+
+async function buscarCitaPorId(id) {
+  if (!esUUID(id)) return null;
+  const { rows } = await query(
+    `${SQL_CITA} where c.id = $1 and c.eliminado_en is null`,
+    [id]
+  );
+  return rows[0] ? mapCita(rows[0]) : null;
+}
+
+// ───────────────────────────── Tratamientos ─────────────────────────────
+
+function mapTratamiento(row) {
+  return {
+    id: row.id,
+    paciente_id: row.paciente_id,
+    medico_id: row.medico_id,
+    nombre_tratamiento: row.nombre_tratamiento,
+    descripcion: row.descripcion ?? null,
+    fecha_inicio: row.fecha_inicio,
+    duracion_estimada_texto: row.duracion_estimada_texto ?? null,
+    estado: row.estado,
+    recomendaciones_proxima_consulta:
+      row.recomendaciones_proxima_consulta ?? null,
+    creado_por: row.creado_por ?? null,
+    created_at: iso(row.created_at),
+    updated_at: iso(row.updated_at),
+    eliminado_en: iso(row.eliminado_en),
+    paciente: {
+      id: row.paciente_id,
+      user_id: row.p_user_id,
+      compartir_con_otros_medicos: row.p_compartir,
+      medico_tratante_id: row.p_medico_tratante_id ?? null,
+      fecha_nacimiento: row.p_fecha_nacimiento ?? null,
+      usuario: {
+        id: row.p_user_id,
+        email: row.pu_email,
+        nombre: row.pu_nombre,
+        telefono: row.pu_telefono ?? null,
+        rol: row.pu_rol,
+      },
+    },
+    medico: {
+      id: row.medico_id,
+      user_id: row.m_user_id,
+      especialidad: row.m_especialidad ?? null,
+      cedula_profesional: row.m_cedula_profesional ?? null,
+      created_at: iso(row.m_created_at),
+      usuario: {
+        id: row.m_user_id,
+        email: row.mu_email,
+        nombre: row.mu_nombre,
+        telefono: row.mu_telefono ?? null,
+        rol: row.mu_rol,
+      },
+    },
+  };
+}
+
+const SQL_TRATAMIENTO = `
+  select t.id, t.paciente_id, t.medico_id, t.nombre_tratamiento, t.descripcion,
+         to_char(t.fecha_inicio, 'YYYY-MM-DD') as fecha_inicio,
+         t.duracion_estimada_texto, t.estado, t.recomendaciones_proxima_consulta,
+         t.creado_por, t.created_at, t.updated_at, t.eliminado_en,
+         p.user_id as p_user_id, p.medico_tratante_id as p_medico_tratante_id,
+         p.compartir_con_otros_medicos as p_compartir,
+         to_char(p.fecha_nacimiento, 'YYYY-MM-DD') as p_fecha_nacimiento,
+         pu.email as pu_email, pu.nombre as pu_nombre, pu.telefono as pu_telefono,
+         pu.rol as pu_rol,
+         m.user_id as m_user_id, m.especialidad as m_especialidad,
+         m.cedula_profesional as m_cedula_profesional, m.created_at as m_created_at,
+         mu.email as mu_email, mu.nombre as mu_nombre, mu.telefono as mu_telefono,
+         mu.rol as mu_rol
+    from tratamientos t
+    join pacientes p on p.id = t.paciente_id
+    join usuarios pu on pu.id = p.user_id
+    join medicos m on m.id = t.medico_id
+    join usuarios mu on mu.id = m.user_id`;
+
+async function buscarTratamientoPorId(id) {
+  if (!esUUID(id)) return null;
+  const { rows } = await query(
+    `${SQL_TRATAMIENTO} where t.id = $1 and t.eliminado_en is null`,
+    [id]
+  );
+  return rows[0] ? mapTratamiento(rows[0]) : null;
+}
+
+// ───────────────────────────── Documentos ─────────────────────────────
+
+function mapDocumento(row) {
+  return {
+    id: row.id,
+    paciente_id: row.paciente_id,
+    subido_por: row.subido_por,
+    tipo: row.tipo,
+    url: row.url,
+    nombre_archivo: row.nombre_archivo,
+    fecha: row.fecha,
+    creado_por: row.creado_por ?? null,
+    created_at: iso(row.created_at),
+    eliminado_en: iso(row.eliminado_en),
+    paciente: {
+      id: row.paciente_id,
+      user_id: row.p_user_id,
+      nombre: row.u_nombre,
+      email: row.u_email,
+      usuario: {
+        id: row.p_user_id,
+        email: row.u_email,
+        nombre: row.u_nombre,
+        telefono: row.u_telefono ?? null,
+        rol: row.u_rol,
+      },
+    },
+    subido_por_usuario:
+      row.subido_por && row.su_email !== null
+        ? {
+            id: row.subido_por,
+            email: row.su_email,
+            nombre: row.su_nombre,
+            telefono: row.su_telefono ?? null,
+            rol: row.su_rol,
+          }
+        : null,
+  };
+}
+
+const SQL_DOCUMENTO = `
+  select d.id, d.paciente_id, d.subido_por, d.tipo, d.url, d.nombre_archivo,
+         to_char(d.fecha, 'YYYY-MM-DD') as fecha, d.creado_por, d.created_at,
+         d.eliminado_en,
+         p.user_id as p_user_id,
+         u.email as u_email, u.nombre as u_nombre, u.telefono as u_telefono,
+         u.rol as u_rol,
+         su.email as su_email, su.nombre as su_nombre,
+         su.telefono as su_telefono, su.rol as su_rol
+    from documentos_clinicos d
+    join pacientes p on p.id = d.paciente_id
+    join usuarios u on u.id = p.user_id
+    left join usuarios su on su.id = d.subido_por`;
+
+// ───────────────────────────── Estudios / laboratorio ─────────────────────────────
+
+function mapTipoEstudio(row) {
+  return {
+    id: row.id,
+    nombre: row.nombre,
+    categoria: row.categoria,
+    definicion_campos: normalizarJson(row.definicion_campos, []),
+    visible_para_paciente_default: row.visible_para_paciente_default ?? true,
+    activo: row.activo,
+    created_at: iso(row.created_at),
+  };
+}
+
+function mapEstudio(row) {
+  return {
+    id: row.id,
+    paciente_id: row.paciente_id,
+    medico_id: row.medico_id,
+    tipo_estudio_id: row.tipo_estudio_id,
+    fecha: row.fecha,
+    estado: row.estado,
+    valores: normalizarJson(row.valores, {}),
+    visible_para_paciente: row.visible_para_paciente ?? true,
+    creado_por: row.creado_por ?? null,
+    modificado_por: row.modificado_por ?? null,
+    created_at: iso(row.created_at),
+    updated_at: iso(row.updated_at),
+    eliminado_en: iso(row.eliminado_en),
+    tipo: {
+      id: row.tipo_estudio_id,
+      nombre: row.t_nombre,
+      categoria: row.t_categoria,
+      definicion_campos: normalizarJson(row.t_definicion_campos, []),
+      visible_para_paciente_default: row.t_visible_default ?? true,
+      activo: row.t_activo,
+      created_at: iso(row.t_created_at),
+    },
+    paciente: {
+      id: row.paciente_id,
+      user_id: row.p_user_id,
+      medico_tratante_id: row.p_medico_tratante_id ?? null,
+      compartir_con_otros_medicos: row.p_compartir,
+      fecha_nacimiento: row.p_fecha_nacimiento ?? null,
+      usuario: {
+        id: row.p_user_id,
+        email: row.pu_email,
+        nombre: row.pu_nombre,
+        telefono: row.pu_telefono ?? null,
+        rol: row.pu_rol,
+      },
+    },
+    solicitante: {
+      id: row.medico_id,
+      user_id: row.m_user_id,
+      especialidad: row.m_especialidad ?? null,
+      cedula_profesional: row.m_cedula_profesional ?? null,
+      created_at: iso(row.m_created_at),
+      usuario: {
+        id: row.m_user_id,
+        email: row.mu_email,
+        nombre: row.mu_nombre,
+        telefono: row.mu_telefono ?? null,
+        rol: row.mu_rol,
+      },
+    },
+  };
+}
+
+const SQL_ESTUDIO = `
+  select e.id, e.paciente_id, e.medico_id, e.tipo_estudio_id,
+         to_char(e.fecha, 'YYYY-MM-DD') as fecha, e.estado, e.valores,
+         e.visible_para_paciente,
+         e.creado_por, e.modificado_por, e.created_at, e.updated_at,
+         e.eliminado_en,
+         t.nombre as t_nombre, t.categoria as t_categoria,
+         t.definicion_campos as t_definicion_campos, t.activo as t_activo,
+         t.visible_para_paciente_default as t_visible_default,
+         t.created_at as t_created_at,
+         p.user_id as p_user_id, p.medico_tratante_id as p_medico_tratante_id,
+         p.compartir_con_otros_medicos as p_compartir,
+         to_char(p.fecha_nacimiento, 'YYYY-MM-DD') as p_fecha_nacimiento,
+         pu.email as pu_email, pu.nombre as pu_nombre, pu.telefono as pu_telefono,
+         pu.rol as pu_rol,
+         m.user_id as m_user_id, m.especialidad as m_especialidad,
+         m.cedula_profesional as m_cedula_profesional, m.created_at as m_created_at,
+         mu.email as mu_email, mu.nombre as mu_nombre, mu.telefono as mu_telefono,
+         mu.rol as mu_rol
+    from estudios e
+    join tipos_estudio t on t.id = e.tipo_estudio_id
+    join pacientes p on p.id = e.paciente_id
+    join usuarios pu on pu.id = p.user_id
+    join medicos m on m.id = e.medico_id
+    join usuarios mu on mu.id = m.user_id`;
+
+async function buscarEstudioPorId(id) {
+  if (!esUUID(id)) return null;
+  const { rows } = await query(
+    `${SQL_ESTUDIO} where e.id = $1 and e.eliminado_en is null`,
+    [id]
+  );
+  return rows[0] ? mapEstudio(rows[0]) : null;
+}
+
+async function buscarTipoEstudioPorId(id) {
+  if (!esUUID(id)) return null;
+  const { rows } = await query('select * from tipos_estudio where id = $1', [
+    id,
+  ]);
+  return rows[0] ? mapTipoEstudio(rows[0]) : null;
+}
+
+// ───────────────────────────── Chat ─────────────────────────────
+
+function mapMensaje(row) {
+  return {
+    id: row.id,
+    conversacion_id: row.conversacion_id,
+    autor_id: row.autor_id,
+    autor_rol: row.autor_rol,
+    contenido: row.contenido,
+    leido: row.leido,
+    created_at: iso(row.created_at),
+    autor: {
+      id: row.autor_id,
+      nombre: row.autor_nombre,
+      rol: row.autor_usuario_rol,
+    },
+  };
+}
+
+const SQL_MENSAJE = `
+  select m.id, m.conversacion_id, m.autor_id, m.autor_rol, m.contenido,
+         m.leido, m.created_at,
+         u.nombre as autor_nombre, u.rol as autor_usuario_rol
+    from mensajes m
+    join usuarios u on u.id = m.autor_id`;
+
+async function buscarMensajePorId(id) {
+  if (!esUUID(id)) return null;
+  const { rows } = await query(`${SQL_MENSAJE} where m.id = $1`, [id]);
+  return rows[0] ? mapMensaje(rows[0]) : null;
+}
+
+function mapConversacion(row) {
+  return {
+    id: row.id,
+    paciente_id: row.paciente_id,
+    medico_id: row.medico_id,
+    estado: row.estado,
+    created_at: iso(row.created_at),
+    updated_at: iso(row.updated_at),
+    paciente: {
+      id: row.paciente_id,
+      user_id: row.p_user_id,
+      usuario: {
+        id: row.p_user_id,
+        email: row.pu_email,
+        nombre: row.pu_nombre,
+        telefono: row.pu_telefono ?? null,
+        rol: row.pu_rol,
+      },
+    },
+    medico: {
+      id: row.medico_id,
+      user_id: row.m_user_id,
+      especialidad: row.m_especialidad ?? null,
+      cedula_profesional: row.m_cedula_profesional ?? null,
+      created_at: iso(row.m_created_at),
+      usuario: {
+        id: row.m_user_id,
+        email: row.mu_email,
+        nombre: row.mu_nombre,
+        telefono: row.mu_telefono ?? null,
+        rol: row.mu_rol,
+      },
+    },
+    ultimo_mensaje: row.um_id
+      ? {
+          id: row.um_id,
+          conversacion_id: row.id,
+          autor_id: row.um_autor_id,
+          autor_rol: row.um_autor_rol,
+          contenido: row.um_contenido,
+          leido: row.um_leido,
+          created_at: iso(row.um_created_at),
+        }
+      : null,
+    no_leidos: Number(row.no_leidos ?? 0),
+  };
+}
+
+const SQL_CONVERSACION = `
+  select c.id, c.paciente_id, c.medico_id, c.estado, c.created_at, c.updated_at,
+         p.user_id as p_user_id,
+         pu.email as pu_email, pu.nombre as pu_nombre, pu.telefono as pu_telefono,
+         pu.rol as pu_rol,
+         m.user_id as m_user_id, m.especialidad as m_especialidad,
+         m.cedula_profesional as m_cedula_profesional, m.created_at as m_created_at,
+         mu.email as mu_email, mu.nombre as mu_nombre, mu.telefono as mu_telefono,
+         mu.rol as mu_rol,
+         um.id as um_id, um.autor_id as um_autor_id, um.autor_rol as um_autor_rol,
+         um.contenido as um_contenido, um.leido as um_leido,
+         um.created_at as um_created_at,
+         (select count(*)
+            from mensajes mm
+           where mm.conversacion_id = c.id
+             and mm.autor_id <> $1
+             and mm.leido = false)::int as no_leidos
+    from conversaciones c
+    join pacientes p on p.id = c.paciente_id
+    join usuarios pu on pu.id = p.user_id
+    join medicos m on m.id = c.medico_id
+    join usuarios mu on mu.id = m.user_id
+    left join lateral (
+      select mm.id, mm.autor_id, mm.autor_rol, mm.contenido, mm.leido, mm.created_at
+        from mensajes mm
+       where mm.conversacion_id = c.id
+       order by mm.created_at desc, mm.id desc
+       limit 1
+    ) um on true`;
+
+async function buscarConversacionPorId(id, viewerId = null) {
+  if (!esUUID(id)) return null;
+  const { rows } = await query(
+    `${SQL_CONVERSACION} where c.id = $2`,
+    [viewerId, id]
+  );
+  return rows[0] ? mapConversacion(rows[0]) : null;
+}
+
+async function buscarConversacionPorPar(pacienteId, medicoId, viewerId = null) {
+  if (!esUUID(pacienteId) || !esUUID(medicoId)) return null;
+  const { rows } = await query(
+    `${SQL_CONVERSACION} where c.paciente_id = $2 and c.medico_id = $3 limit 1`,
+    [viewerId, pacienteId, medicoId]
+  );
+  return rows[0] ? mapConversacion(rows[0]) : null;
+}
+
+// ───────────────────────────── Repositorio ─────────────────────────────
+
+export const postgresRepo = {
+  auth: {
+    async buscarUsuarioPorEmail(email) {
+      const { rows } = await query(
+        `select id, email, cedula, password_hash, nombre, rol, telefono,
+                token_version, activo, created_at
+           from usuarios
+          where lower(email) = lower($1)
+          limit 1`,
+        [email]
+      );
+      if (!rows[0]) return null;
+      return adjuntarPerfiles(mapUsuario(rows[0], true));
+    },
+
+    async buscarUsuarioPorCedula(cedula) {
+      const { rows } = await query(
+        `select id, email, cedula, password_hash, nombre, rol, telefono,
+                token_version, activo, created_at
+           from usuarios
+          where upper(cedula) = $1
+          limit 1`,
+        [normalizarCedula(cedula)]
+      );
+      if (!rows[0]) return null;
+      return adjuntarPerfiles(mapUsuario(rows[0], true));
+    },
+
+    async buscarUsuarioPorIdentificador(identificador) {
+      const texto = String(identificador ?? '').trim();
+      if (!texto) return null;
+      if (texto.includes('@')) return postgresRepo.auth.buscarUsuarioPorEmail(texto);
+      return postgresRepo.auth.buscarUsuarioPorCedula(texto);
+    },
+
+    async buscarUsuarioPorId(id) {
+      if (!esUUID(id)) return null;
+      const { rows } = await query(
+        `select id, email, cedula, nombre, rol, telefono, token_version, activo, created_at
+           from usuarios where id = $1`,
+        [id]
+      );
+      if (!rows[0]) return null;
+      return adjuntarPerfiles(mapUsuario(rows[0]));
+    },
+
+    async existeEmail(email) {
+      const { rows } = await query(
+        'select 1 from usuarios where lower(email) = lower($1) limit 1',
+        [email]
+      );
+      return rows.length > 0;
+    },
+
+    async existeCedula(cedula) {
+      const { rows } = await query(
+        'select 1 from usuarios where upper(cedula) = $1 limit 1',
+        [normalizarCedula(cedula)]
+      );
+      return rows.length > 0;
+    },
+
+    async crearUsuario(datos) {
+      const { rows } = await query(
+        `insert into usuarios
+           (email, cedula, password_hash, rol, nombre, telefono, activo)
+         values ($1, $2, $3, $4, $5, $6, $7)
+         returning id, email, cedula, nombre, rol, telefono, token_version,
+                   activo, created_at`,
+        [
+          datos.email,
+          datos.cedula ?? null,
+          datos.password_hash,
+          datos.rol,
+          datos.nombre,
+          datos.telefono ?? null,
+          datos.activo ?? true,
+        ]
+      );
+      return adjuntarPerfiles(mapUsuario(rows[0]));
+    },
+
+    async crearMedico(datos) {
+      const insertado = await query(
+        `insert into medicos (user_id, especialidad, cedula_profesional)
+         values ($1, $2, $3) returning id`,
+        [datos.user_id, datos.especialidad ?? null, datos.cedula_profesional ?? null]
+      );
+      const { rows } = await query(`${SQL_MEDICO} where m.id = $1`, [
+        insertado.rows[0].id,
+      ]);
+      return rows[0] ? mapMedicoEnriquecido(rows[0]) : null;
+    },
+  },
+
+  medicos: {
+    async listar() {
+      const { rows } = await query(
+        `select m.id, m.user_id, m.especialidad, m.cedula_profesional, m.created_at,
+                u.email as u_email, u.nombre as u_nombre, u.telefono as u_telefono,
+                u.rol as u_rol,
+                (select count(*)::int
+                   from pacientes p
+                  where p.medico_tratante_id = m.id
+                    and p.eliminado_en is null) as pacientes_count,
+                coalesce(
+                  (select json_agg(json_build_object('id', s.id, 'nombre', s.nombre)
+                                   order by s.nombre)
+                     from medico_sede ms
+                     join sedes s on s.id = ms.sede_id
+                    where ms.medico_id = m.id),
+                  '[]'::json
+                ) as sedes
+           from medicos m
+           join usuarios u on u.id = m.user_id
+          order by u.nombre asc`
+      );
+      return rows.map((row) => ({
+        medico: mapMedicoEnriquecido(row),
+        pacientes: row.pacientes_count,
+        sede: normalizarJson(row.sedes, []),
+      }));
+    },
+
+    async buscarPorId(id) {
+      if (!esUUID(id)) return null;
+      const { rows } = await query(`${SQL_MEDICO} where m.id = $1`, [id]);
+      return rows[0] ? mapMedicoEnriquecido(rows[0]) : null;
+    },
+
+    async buscarPorUsuario(usuarioId) {
+      if (!esUUID(usuarioId)) return null;
+      const { rows } = await query(`${SQL_MEDICO} where m.user_id = $1 limit 1`, [
+        usuarioId,
+      ]);
+      return rows[0] ? mapMedicoEnriquecido(rows[0]) : null;
+    },
+
+    async existe(id) {
+      if (!esUUID(id)) return false;
+      const { rows } = await query('select 1 from medicos where id = $1 limit 1', [
+        id,
+      ]);
+      return rows.length > 0;
+    },
+
+    async primero() {
+      const { rows } = await query(
+        `${SQL_MEDICO} order by m.created_at asc limit 1`
+      );
+      return rows[0] ? mapMedicoEnriquecido(rows[0]) : null;
+    },
+  },
+
+  pacientes: {
+    async visiblesPara(usuario) {
+      if (!usuario) return [];
+      let where = 'p.eliminado_en is null';
+      let params = [];
+      if (usuario.rol === 'staff') {
+        // Todos los pacientes activos.
+      } else if (usuario.rol === 'paciente') {
+        where += ' and p.user_id = $1';
+        params = [usuario.id];
+      } else if (usuario.rol === 'medico') {
+        const medicoId = usuario.medico?.id;
+        if (!medicoId) return [];
+        where +=
+          ' and (p.medico_tratante_id = $1 or p.compartir_con_otros_medicos = true)';
+        params = [medicoId];
+      } else {
+        return [];
+      }
+      const { rows } = await query(
+        `${SQL_PACIENTE} where ${where} order by u.nombre asc`,
+        params
+      );
+      return rows.map(mapPaciente);
+    },
+
+    async buscarPorId(id) {
+      return buscarPacientePorId(id);
+    },
+
+    async buscarPorUsuario(usuarioId) {
+      if (!esUUID(usuarioId)) return null;
+      const { rows } = await query(
+        `${SQL_PACIENTE} where p.user_id = $1 and p.eliminado_en is null limit 1`,
+        [usuarioId]
+      );
+      return rows[0] ? mapPaciente(rows[0]) : null;
+    },
+
+    async crear({ usuario, paciente }) {
+      const pacienteId = await withTransaction(async (client) => {
+        const nuevoUsuario = await client.query(
+          `insert into usuarios
+             (email, cedula, password_hash, rol, nombre, telefono, activo)
+           values ($1, $2, $3, 'paciente', $4, $5, true)
+           returning id`,
+          [
+            usuario.email,
+            usuario.cedula ?? null,
+            usuario.password_hash,
+            usuario.nombre,
+            usuario.telefono ?? null,
+          ]
+        );
+        const nuevoPaciente = await client.query(
+          `insert into pacientes
+             (user_id, medico_tratante_id, compartir_con_otros_medicos,
+              fecha_nacimiento, telefono_contacto, creado_por)
+           values ($1, $2, $3, $4, $5, $6)
+           returning id`,
+          [
+            nuevoUsuario.rows[0].id,
+            paciente.medico_tratante_id ?? null,
+            Boolean(paciente.compartir_con_otros_medicos),
+            paciente.fecha_nacimiento
+              ? fechaDiaSQL(paciente.fecha_nacimiento)
+              : null,
+            paciente.telefono_contacto ?? usuario.telefono ?? null,
+            paciente.creado_por ?? null,
+          ]
+        );
+        return nuevoPaciente.rows[0].id;
+      });
+      return postgresRepo.pacientes.buscarPorId(pacienteId);
+    },
+
+    async actualizar(id, campos) {
+      if (!esUUID(id)) return null;
+      const userTelefono =
+        campos.telefono_contacto !== undefined
+          ? campos.telefono_contacto || null
+          : undefined;
+      const actualizado = await withTransaction(async (client) => {
+        const sets = [];
+        const params = [];
+        let idx = 1;
+        if (campos.medico_tratante_id !== undefined) {
+          sets.push(`medico_tratante_id = $${idx++}`);
+          params.push(campos.medico_tratante_id || null);
+        }
+        if (campos.compartir_con_otros_medicos !== undefined) {
+          sets.push(`compartir_con_otros_medicos = $${idx++}`);
+          params.push(Boolean(campos.compartir_con_otros_medicos));
+        }
+        if (campos.fecha_nacimiento !== undefined) {
+          sets.push(`fecha_nacimiento = $${idx++}`);
+          params.push(
+            campos.fecha_nacimiento ? fechaDiaSQL(campos.fecha_nacimiento) : null
+          );
+        }
+        if (campos.telefono_contacto !== undefined) {
+          sets.push(`telefono_contacto = $${idx++}`);
+          params.push(userTelefono);
+        }
+        sets.push('updated_at = now()');
+        params.push(id);
+        const { rows } = await client.query(
+          `update pacientes set ${sets.join(', ')}
+            where id = $${idx} and eliminado_en is null
+            returning user_id`,
+          params
+        );
+        if (!rows[0]) return null;
+        if (userTelefono !== undefined) {
+          await client.query('update usuarios set telefono = $1 where id = $2', [
+            userTelefono,
+            rows[0].user_id,
+          ]);
+        }
+        return rows[0].user_id;
+      });
+      if (!actualizado) return null;
+      return postgresRepo.pacientes.buscarPorId(id);
+    },
+
+    async buscarHistoriaClinica(pacienteId) {
+      return buscarHistoriaBase(pacienteId);
+    },
+
+    async guardarHistoriaClinica(pacienteId, datos, usuarioId) {
+      if (!esUUID(pacienteId)) return null;
+      const { rows } = await query(
+        `insert into historia_clinica_base
+           (paciente_id, tipo_sangre, alergias, antecedentes_personales,
+            antecedentes_familiares, factores_riesgo, actualizado_por)
+         values ($1, $2, $3, $4, $5, $6::jsonb, $7)
+         on conflict (paciente_id) do update
+            set tipo_sangre = excluded.tipo_sangre,
+                alergias = excluded.alergias,
+                antecedentes_personales = excluded.antecedentes_personales,
+                antecedentes_familiares = excluded.antecedentes_familiares,
+                factores_riesgo = excluded.factores_riesgo,
+                actualizado_por = excluded.actualizado_por,
+                updated_at = now()
+          returning id`,
+        [
+          pacienteId,
+          datos.tipo_sangre ?? null,
+          datos.alergias ?? null,
+          datos.antecedentes_personales ?? null,
+          datos.antecedentes_familiares ?? null,
+          JSON.stringify(datos.factores_riesgo ?? []),
+          usuarioId ?? null,
+        ]
+      );
+      if (!rows[0]) return null;
+      return buscarHistoriaBase(pacienteId);
+    },
+  },
+
+  citas: {
+    async buscarPorId(id) {
+      return buscarCitaPorId(id);
+    },
+
+    async listar(filtros = {}) {
+      const {
+        pacienteId,
+        pacienteIds,
+        medicoId,
+        sedeId,
+        estados,
+        soloReservadas,
+        desde,
+        hasta,
+        limite,
+      } = filtros;
+      const where = ['c.eliminado_en is null'];
+      const params = [];
+      const add = (valor) => {
+        params.push(valor);
+        return `$${params.length}`;
+      };
+
+      if (pacienteId) {
+        if (!esUUID(pacienteId)) return [];
+        where.push(`c.paciente_id = ${add(pacienteId)}`);
+      }
+      if (pacienteIds) {
+        if (!pacienteIds.length) return [];
+        where.push(`c.paciente_id = any(${add(pacienteIds)}::uuid[])`);
+      }
+      if (medicoId) {
+        if (!esUUID(medicoId)) return [];
+        where.push(`c.medico_id = ${add(medicoId)}`);
+      }
+      if (sedeId) {
+        if (!esUUID(sedeId)) return [];
+        where.push(`c.sede_id = ${add(sedeId)}`);
+      }
+      if (estados?.length) {
+        where.push(`c.estado = any(${add(estados)}::text[])`);
+      }
+      if (soloReservadas) where.push("c.estado <> 'disponible'");
+      if (desde) where.push(`c.fecha_hora >= ${add(desde)}::timestamptz`);
+      if (hasta) where.push(`c.fecha_hora <= ${add(hasta)}::timestamptz`);
+
+      let sql = `${SQL_CITA} where ${where.join(' and ')} order by c.fecha_hora asc`;
+      if (limite) sql += ` limit ${add(limite)}`;
+      const { rows } = await query(sql, params);
+      return rows.map(mapCita);
+    },
+
+    async disponibles({ medicoId, sedeId } = {}) {
+      return postgresRepo.citas.listar({
+        medicoId,
+        sedeId,
+        estados: ['disponible'],
+        desde: ahoraISO(),
+        limite: 1000,
+      });
+    },
+
+    async crear(datos) {
+      const { rows } = await query(
+        `insert into citas
+           (medico_id, paciente_id, sede_id, fecha_hora, duracion_minutos,
+            estado, hold_expira_en, confirmada_por, confirmada_en,
+            motivo_consulta, creado_por)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         returning id`,
+        [
+          datos.medico_id,
+          datos.paciente_id ?? null,
+          datos.sede_id,
+          datos.fecha_hora,
+          datos.duracion_minutos ?? 30,
+          datos.estado ?? 'disponible',
+          datos.hold_expira_en ?? null,
+          datos.confirmada_por ?? null,
+          datos.confirmada_en ?? null,
+          datos.motivo_consulta ?? null,
+          datos.creado_por ?? null,
+        ]
+      );
+      return buscarCitaPorId(rows[0].id);
+    },
+
+    async actualizar(id, campos) {
+      if (!esUUID(id)) return null;
+      const permitidos = [
+        'estado',
+        'paciente_id',
+        'motivo_consulta',
+        'hold_expira_en',
+        'confirmada_por',
+        'confirmada_en',
+        'updated_at',
+      ];
+      const sets = [];
+      const params = [];
+      for (const campo of permitidos) {
+        if (campos[campo] !== undefined) {
+          params.push(campos[campo]);
+          sets.push(`${campo} = $${params.length}`);
+        }
+      }
+      if (!sets.length) return buscarCitaPorId(id);
+      params.push(id);
+      const { rows } = await query(
+        `update citas set ${sets.join(', ')}
+          where id = $${params.length} and eliminado_en is null
+          returning id`,
+        params
+      );
+      if (!rows[0]) return null;
+      return buscarCitaPorId(id);
+    },
+
+    async liberarHoldsVencidos() {
+      const resultado = await query(
+        `update citas
+            set estado = 'disponible',
+                paciente_id = null,
+                motivo_consulta = null,
+                hold_expira_en = null,
+                updated_at = now()
+          where eliminado_en is null
+            and estado = 'apartada'
+            and hold_expira_en is not null
+            and hold_expira_en < now()
+          returning id`
+      );
+      return resultado.rowCount;
+    },
+
+    async marcarRecordatorios(ahora, limite) {
+      const resultado = await query(
+        `update citas
+            set estado = 'recordatorio_enviado',
+                updated_at = now()
+          where eliminado_en is null
+            and estado = 'confirmada'
+            and fecha_hora > $1::timestamptz
+            and fecha_hora <= $2::timestamptz
+          returning id`,
+        [ahora, limite]
+      );
+      return resultado.rowCount;
+    },
+  },
+
+  tratamientos: {
+    async buscarPorId(id) {
+      return buscarTratamientoPorId(id);
+    },
+
+    async listar(filtros = {}) {
+      const { pacienteId, pacienteIds, estado, soloActivos } = filtros;
+      const where = ['t.eliminado_en is null'];
+      const params = [];
+      const add = (valor) => {
+        params.push(valor);
+        return `$${params.length}`;
+      };
+      if (pacienteId) {
+        if (!esUUID(pacienteId)) return [];
+        where.push(`t.paciente_id = ${add(pacienteId)}`);
+      }
+      if (pacienteIds) {
+        if (!pacienteIds.length) return [];
+        where.push(`t.paciente_id = any(${add(pacienteIds)}::uuid[])`);
+      }
+      if (estado) where.push(`t.estado = ${add(estado)}`);
+      if (soloActivos) where.push("t.estado = 'activo'");
+
+      const { rows } = await query(
+        `${SQL_TRATAMIENTO}
+          where ${where.join(' and ')}
+          order by (t.estado = 'activo') desc, t.fecha_inicio desc, t.created_at desc`,
+        params
+      );
+      return rows.map(mapTratamiento);
+    },
+
+    async crear(datos) {
+      const { rows } = await query(
+        `insert into tratamientos
+           (paciente_id, medico_id, nombre_tratamiento, descripcion,
+            fecha_inicio, duracion_estimada_texto, estado,
+            recomendaciones_proxima_consulta, creado_por)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         returning id`,
+        [
+          datos.paciente_id,
+          datos.medico_id,
+          datos.nombre_tratamiento,
+          datos.descripcion ?? null,
+          fechaDiaSQL(datos.fecha_inicio),
+          datos.duracion_estimada_texto ?? null,
+          datos.estado ?? 'activo',
+          datos.recomendaciones_proxima_consulta ?? null,
+          datos.creado_por ?? null,
+        ]
+      );
+      return buscarTratamientoPorId(rows[0].id);
+    },
+
+    async actualizar(id, campos) {
+      if (!esUUID(id)) return null;
+      const permitidos = [
+        'nombre_tratamiento',
+        'descripcion',
+        'fecha_inicio',
+        'duracion_estimada_texto',
+        'estado',
+        'recomendaciones_proxima_consulta',
+      ];
+      const sets = [];
+      const params = [];
+      for (const campo of permitidos) {
+        if (campos[campo] !== undefined) {
+          const valor =
+            campo === 'fecha_inicio'
+              ? fechaDiaSQL(campos[campo])
+              : campos[campo] || null;
+          params.push(valor);
+          sets.push(`${campo} = $${params.length}`);
+        }
+      }
+      sets.push('updated_at = now()');
+      params.push(id);
+      const { rows } = await query(
+        `update tratamientos set ${sets.join(', ')}
+          where id = $${params.length} and eliminado_en is null
+          returning id`,
+        params
+      );
+      if (!rows[0]) return null;
+      return buscarTratamientoPorId(id);
+    },
+  },
+
+  documentos: {
+    async listar(filtros = {}) {
+      const { pacienteId, pacienteIds } = filtros;
+      const where = ['d.eliminado_en is null'];
+      const params = [];
+      const add = (valor) => {
+        params.push(valor);
+        return `$${params.length}`;
+      };
+      if (pacienteId) {
+        if (!esUUID(pacienteId)) return [];
+        where.push(`d.paciente_id = ${add(pacienteId)}`);
+      }
+      if (pacienteIds) {
+        if (!pacienteIds.length) return [];
+        where.push(`d.paciente_id = any(${add(pacienteIds)}::uuid[])`);
+      }
+      const { rows } = await query(
+        `${SQL_DOCUMENTO}
+          where ${where.join(' and ')}
+          order by d.fecha desc, d.created_at desc`,
+        params
+      );
+      return rows.map(mapDocumento);
+    },
+
+    async crear(datos) {
+      const { rows } = await query(
+        `insert into documentos_clinicos
+           (paciente_id, subido_por, tipo, url, nombre_archivo, fecha, creado_por)
+         values ($1, $2, $3, $4, $5, $6, $7)
+         returning id`,
+        [
+          datos.paciente_id,
+          datos.subido_por,
+          datos.tipo,
+          datos.url || '',
+          datos.nombre_archivo,
+          fechaDiaSQL(datos.fecha),
+          datos.creado_por ?? null,
+        ]
+      );
+      const { rows: filas } = await query(`${SQL_DOCUMENTO} where d.id = $1`, [
+        rows[0].id,
+      ]);
+      return filas[0] ? mapDocumento(filas[0]) : null;
+    },
+  },
+
+  conversaciones: {
+    async listarParaUsuario(usuario) {
+      if (usuario?.rol === 'medico' && usuario.medico?.id) {
+        const { rows } = await query(
+          `${SQL_CONVERSACION} where c.medico_id = $2 order by c.updated_at desc`,
+          [usuario.id, usuario.medico.id]
+        );
+        return rows.map(mapConversacion);
+      }
+      if (usuario?.rol === 'paciente' && usuario.paciente?.id) {
+        const { rows } = await query(
+          `${SQL_CONVERSACION} where c.paciente_id = $2 order by c.updated_at desc`,
+          [usuario.id, usuario.paciente.id]
+        );
+        return rows.map(mapConversacion);
+      }
+      return [];
+    },
+
+    async buscarPorId(id, viewerId = null) {
+      return buscarConversacionPorId(id, viewerId);
+    },
+
+    async buscarPorPar(pacienteId, medicoId, viewerId = null) {
+      return buscarConversacionPorPar(pacienteId, medicoId, viewerId);
+    },
+
+    async buscarPorPaciente(pacienteId, viewerId = null) {
+      if (!esUUID(pacienteId)) return null;
+      const { rows } = await query(
+        `${SQL_CONVERSACION}
+          where c.paciente_id = $2
+          order by c.updated_at desc
+          limit 1`,
+        [viewerId, pacienteId]
+      );
+      return rows[0] ? mapConversacion(rows[0]) : null;
+    },
+
+    async crear(datos, viewerId = null) {
+      try {
+        const { rows } = await query(
+          `insert into conversaciones (paciente_id, medico_id)
+           values ($1, $2) returning id`,
+          [datos.paciente_id, datos.medico_id]
+        );
+        return buscarConversacionPorId(rows[0].id, viewerId);
+      } catch (error) {
+        if (error.code === '23505') {
+          return buscarConversacionPorPar(
+            datos.paciente_id,
+            datos.medico_id,
+            viewerId
+          );
+        }
+        throw error;
+      }
+    },
+
+    async actualizarTimestamp(id, fechaISO) {
+      if (!esUUID(id)) return;
+      await query('update conversaciones set updated_at = $2 where id = $1', [
+        id,
+        fechaISO,
+      ]);
+    },
+  },
+
+  mensajes: {
+    async listar(conversacionId) {
+      if (!esUUID(conversacionId)) return [];
+      const { rows } = await query(
+        `${SQL_MENSAJE}
+          where m.conversacion_id = $1
+          order by m.created_at asc, m.id asc`,
+        [conversacionId]
+      );
+      return rows.map(mapMensaje);
+    },
+
+    async marcarLeidos(conversacionId, exceptoAutorId) {
+      if (!esUUID(conversacionId) || !esUUID(exceptoAutorId)) return 0;
+      const resultado = await query(
+        `update mensajes set leido = true
+          where conversacion_id = $1 and autor_id <> $2 and leido = false`,
+        [conversacionId, exceptoAutorId]
+      );
+      return resultado.rowCount;
+    },
+
+    async crear(datos) {
+      const creado = await query(
+        `with nuevo as (
+           insert into mensajes (conversacion_id, autor_id, autor_rol, contenido)
+           values ($1, $2, $3, $4)
+           returning id, created_at
+         ), actualizado as (
+           update conversaciones
+              set updated_at = (select created_at from nuevo)
+            where id = $1
+         )
+         select id from nuevo`,
+        [datos.conversacion_id, datos.autor_id, datos.autor_rol, datos.contenido]
+      );
+      return buscarMensajePorId(creado.rows[0].id);
+    },
+
+    async contarNoLeidosParaMedico(medicoId, usuarioId) {
+      if (!esUUID(medicoId) || !esUUID(usuarioId)) return 0;
+      const { rows } = await query(
+        `select count(*)::int as total
+           from mensajes m
+           join conversaciones c on c.id = m.conversacion_id
+          where c.medico_id = $1
+            and m.autor_id <> $2
+            and m.leido = false`,
+        [medicoId, usuarioId]
+      );
+      return rows[0]?.total ?? 0;
+    },
+  },
+
+  laboratorio: {
+    async listarTipos({ categoria, incluirInactivos = false } = {}) {
+      const where = ['1 = 1'];
+      const params = [];
+      if (!incluirInactivos) where.push('activo = true');
+      if (categoria) {
+        params.push(categoria);
+        where.push(`categoria = $${params.length}`);
+      }
+      const { rows } = await query(
+        `select * from tipos_estudio
+          where ${where.join(' and ')}
+          order by nombre asc`,
+        params
+      );
+      return rows.map(mapTipoEstudio);
+    },
+
+    async buscarTipo(id) {
+      return buscarTipoEstudioPorId(id);
+    },
+
+    async crearTipo(datos) {
+      const { rows } = await query(
+        `insert into tipos_estudio
+           (nombre, categoria, definicion_campos,
+            visible_para_paciente_default, activo)
+         values ($1, $2, $3::jsonb, $4, $5)
+         returning *`,
+        [
+          datos.nombre,
+          datos.categoria,
+          JSON.stringify(datos.definicion_campos ?? []),
+          datos.visible_para_paciente_default ?? true,
+          datos.activo ?? true,
+        ]
+      );
+      return mapTipoEstudio(rows[0]);
+    },
+
+    async actualizarTipo(id, campos) {
+      if (!esUUID(id)) return null;
+      const sets = [];
+      const params = [];
+      const add = (valor) => {
+        params.push(valor);
+        return `$${params.length}`;
+      };
+      if (campos.nombre !== undefined) sets.push(`nombre = ${add(campos.nombre)}`);
+      if (campos.categoria !== undefined) {
+        sets.push(`categoria = ${add(campos.categoria)}`);
+      }
+      if (campos.definicion_campos !== undefined) {
+        sets.push(`definicion_campos = ${add(JSON.stringify(campos.definicion_campos))}::jsonb`);
+      }
+      if (campos.visible_para_paciente_default !== undefined) {
+        sets.push(
+          `visible_para_paciente_default = ${add(campos.visible_para_paciente_default)}`
+        );
+      }
+      if (campos.activo !== undefined) sets.push(`activo = ${add(campos.activo)}`);
+      if (!sets.length) return buscarTipoEstudioPorId(id);
+
+      const { rows } = await query(
+        `update tipos_estudio set ${sets.join(', ')}
+          where id = ${add(id)}
+          returning *`,
+        params
+      );
+      return rows[0] ? mapTipoEstudio(rows[0]) : null;
+    },
+
+    async listarEstudios(filtros = {}) {
+      const {
+        pacienteId,
+        pacienteIds,
+        estado,
+        soloVisibles,
+        tipoEstudioId,
+        categoria,
+      } = filtros;
+      const where = ['e.eliminado_en is null'];
+      const params = [];
+      const add = (valor) => {
+        params.push(valor);
+        return `$${params.length}`;
+      };
+      if (pacienteId) {
+        if (!esUUID(pacienteId)) return [];
+        where.push(`e.paciente_id = ${add(pacienteId)}`);
+      }
+      if (pacienteIds) {
+        if (!pacienteIds.length) return [];
+        where.push(`e.paciente_id = any(${add(pacienteIds)}::uuid[])`);
+      }
+      if (tipoEstudioId) {
+        if (!esUUID(tipoEstudioId)) return [];
+        where.push(`e.tipo_estudio_id = ${add(tipoEstudioId)}`);
+      }
+      if (categoria) where.push(`t.categoria = ${add(categoria)}`);
+      if (estado) where.push(`e.estado = ${add(estado)}`);
+      if (soloVisibles) where.push('e.visible_para_paciente = true');
+
+      const { rows } = await query(
+        `${SQL_ESTUDIO}
+          where ${where.join(' and ')}
+          order by e.fecha desc, e.created_at desc`,
+        params
+      );
+      return rows.map(mapEstudio);
+    },
+
+    async buscarEstudio(id) {
+      return buscarEstudioPorId(id);
+    },
+
+    async crearEstudio(datos) {
+      const { rows } = await query(
+        `insert into estudios
+           (paciente_id, medico_id, tipo_estudio_id, fecha, estado, valores,
+            visible_para_paciente, creado_por, modificado_por)
+         values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9)
+         returning id`,
+        [
+          datos.paciente_id,
+          datos.medico_id,
+          datos.tipo_estudio_id,
+          fechaDiaSQL(datos.fecha),
+          datos.estado ?? 'pendiente',
+          JSON.stringify(datos.valores ?? {}),
+          datos.visible_para_paciente !== false,
+          datos.creado_por ?? null,
+          datos.modificado_por ?? null,
+        ]
+      );
+      return buscarEstudioPorId(rows[0].id);
+    },
+
+    async actualizarEstudio(id, campos, usuarioId) {
+      if (!esUUID(id)) return null;
+      const sets = [];
+      const params = [];
+      const add = (valor) => {
+        params.push(valor);
+        return `$${params.length}`;
+      };
+      if (campos.tipo_estudio_id !== undefined) {
+        sets.push(`tipo_estudio_id = ${add(campos.tipo_estudio_id)}`);
+      }
+      if (campos.medico_id !== undefined) {
+        sets.push(`medico_id = ${add(campos.medico_id)}`);
+      }
+      if (campos.fecha !== undefined) {
+        sets.push(`fecha = ${add(fechaDiaSQL(campos.fecha))}`);
+      }
+      if (campos.estado !== undefined) {
+        sets.push(`estado = ${add(campos.estado)}`);
+      }
+      if (campos.valores !== undefined) {
+        sets.push(`valores = ${add(JSON.stringify(campos.valores))}::jsonb`);
+      }
+      if (campos.visible_para_paciente !== undefined) {
+        sets.push(
+          `visible_para_paciente = ${add(campos.visible_para_paciente)}`
+        );
+      }
+      if (!sets.length) return buscarEstudioPorId(id);
+
+      sets.push(`modificado_por = ${add(usuarioId ?? null)}`);
+      sets.push('updated_at = now()');
+
+      const { rows } = await query(
+        `update estudios set ${sets.join(', ')}
+          where id = ${add(id)} and eliminado_en is null
+          returning id`,
+        params
+      );
+      return rows[0] ? buscarEstudioPorId(id) : null;
+    },
+
+    async guardarValores(id, valores, usuarioId) {
+      if (!esUUID(id)) return null;
+      const { rows } = await query(
+        `update estudios
+            set valores = coalesce(valores, '{}'::jsonb) || $2::jsonb,
+                estado = 'completado',
+                modificado_por = $3,
+                updated_at = now()
+          where id = $1 and eliminado_en is null
+          returning id`,
+        [id, JSON.stringify(valores ?? {}), usuarioId ?? null]
+      );
+      if (!rows[0]) return null;
+      return buscarEstudioPorId(id);
+    },
+  },
+};

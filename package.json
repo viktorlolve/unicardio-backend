@@ -1,0 +1,27 @@
+{
+  "name": "unicardioha-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "API de UnicardioHA — Unidad Cardiovascular e Hipertensión Arterial",
+  "main": "src/server.js",
+  "scripts": {
+    "dev": "node --watch src/server.js",
+    "start": "node src/server.js",
+    "check": "node --check src/server.js && node --check src/app.js",
+    "seed": "node scripts/seed.mjs",
+    "seed:dry": "node scripts/seed.mjs --dry-run"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.2",
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.1",
+    "express": "^5.1.0",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "morgan": "^1.10.0",
+    "node-cron": "^4.2.1",
+    "pg": "^8.23.1",
+    "zod": "^4.0.5"
+  }
+}
