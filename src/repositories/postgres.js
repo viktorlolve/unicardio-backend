@@ -41,6 +41,9 @@ const mapUsuario = (row, incluirPassword = false) => {
     telefono: row.telefono ?? null,
     token_version: row.token_version,
     activo: row.activo,
+    es_admin: row.es_admin === true,
+    notificaciones_push_estado:
+      row.notificaciones_push_estado ?? 'no_preguntado',
     created_at: iso(row.created_at),
   };
   if (incluirPassword) usuario.password_hash = row.password_hash;
@@ -733,6 +736,47 @@ async function buscarConversacionPorPar(pacienteId, medicoId, viewerId = null) {
   return rows[0] ? mapConversacion(rows[0]) : null;
 }
 
+// ───────────────────── Agenda: disponibilidad, bloqueos, notificaciones ─────────────────────
+
+function mapDisponibilidad(row) {
+  return {
+    id: row.id,
+    medico_id: row.medico_id,
+    sede_id: row.sede_id,
+    dia_semana: row.dia_semana ?? null,
+    fecha_especifica: row.fecha_especifica ?? null,
+    hora_inicio: row.hora_inicio,
+    hora_fin: row.hora_fin,
+    duracion_slot_minutos: row.duracion_slot_minutos,
+    created_at: iso(row.created_at),
+  };
+}
+
+function mapBloqueo(row) {
+  return {
+    id: row.id,
+    medico_id: row.medico_id,
+    fecha_inicio: row.fecha_inicio,
+    fecha_fin: row.fecha_fin,
+    motivo: row.motivo ?? null,
+    creado_por: row.creado_por ?? null,
+    created_at: iso(row.created_at),
+  };
+}
+
+function mapNotificacion(row) {
+  return {
+    id: row.id,
+    usuario_id: row.usuario_id,
+    tipo: row.tipo,
+    titulo: row.titulo,
+    mensaje: row.mensaje ?? null,
+    data: normalizarJson(row.data, {}),
+    leida: row.leida === true,
+    created_at: iso(row.created_at),
+  };
+}
+
 // ───────────────────────────── Repositorio ─────────────────────────────
 
 export const postgresRepo = {
@@ -740,7 +784,8 @@ export const postgresRepo = {
     async buscarUsuarioPorEmail(email) {
       const { rows } = await query(
         `select id, email, cedula, password_hash, nombre, rol, telefono,
-                token_version, activo, created_at
+                token_version, activo, es_admin, notificaciones_push_estado,
+                created_at
            from usuarios
           where lower(email) = lower($1)
           limit 1`,
@@ -753,7 +798,8 @@ export const postgresRepo = {
     async buscarUsuarioPorCedula(cedula) {
       const { rows } = await query(
         `select id, email, cedula, password_hash, nombre, rol, telefono,
-                token_version, activo, created_at
+                token_version, activo, es_admin, notificaciones_push_estado,
+                created_at
            from usuarios
           where upper(cedula) = $1
           limit 1`,
@@ -773,7 +819,8 @@ export const postgresRepo = {
     async buscarUsuarioPorId(id) {
       if (!esUUID(id)) return null;
       const { rows } = await query(
-        `select id, email, cedula, nombre, rol, telefono, token_version, activo, created_at
+        `select id, email, cedula, nombre, rol, telefono, token_version, activo,
+                es_admin, notificaciones_push_estado, created_at
            from usuarios where id = $1`,
         [id]
       );
@@ -803,7 +850,7 @@ export const postgresRepo = {
            (email, cedula, password_hash, rol, nombre, telefono, activo)
          values ($1, $2, $3, $4, $5, $6, $7)
          returning id, email, cedula, nombre, rol, telefono, token_version,
-                   activo, created_at`,
+                   activo, es_admin, notificaciones_push_estado, created_at`,
         [
           datos.email,
           datos.cedula ?? null,
@@ -823,10 +870,79 @@ export const postgresRepo = {
          values ($1, $2, $3) returning id`,
         [datos.user_id, datos.especialidad ?? null, datos.cedula_profesional ?? null]
       );
+      await query(
+        `insert into medico_sede (medico_id, sede_id)
+         select $1, id from sedes order by created_at asc limit 1
+         on conflict (medico_id, sede_id) do nothing`,
+        [insertado.rows[0].id]
+      );
       const { rows } = await query(`${SQL_MEDICO} where m.id = $1`, [
         insertado.rows[0].id,
       ]);
       return rows[0] ? mapMedicoEnriquecido(rows[0]) : null;
+    },
+
+    async listarUsuarios({ rol } = {}) {
+      const params = [];
+      let where = '';
+      if (rol) {
+        params.push(rol);
+        where = 'where rol = $1';
+      }
+      const { rows } = await query(
+        `select id, email, cedula, nombre, rol, telefono, token_version, activo,
+                es_admin, notificaciones_push_estado, created_at
+           from usuarios
+           ${where}
+          order by rol asc, nombre asc`,
+        params
+      );
+      return Promise.all(
+        rows.map((row) => adjuntarPerfiles(mapUsuario(row)))
+      );
+    },
+
+    async actualizarUsuario(id, campos) {
+      if (!esUUID(id)) return null;
+      const sets = [];
+      const params = [];
+      const add = (valor) => {
+        params.push(valor);
+        return `$${params.length}`;
+      };
+      if (campos.activo !== undefined) {
+        sets.push(`activo = ${add(Boolean(campos.activo))}`);
+      }
+      if (campos.notificaciones_push_estado !== undefined) {
+        sets.push(
+          `notificaciones_push_estado = ${add(campos.notificaciones_push_estado)}`
+        );
+      }
+      if (!sets.length) {
+        const usuario = await postgresRepo.auth.buscarUsuarioPorId(id);
+        return usuario;
+      }
+      const { rows } = await query(
+        `update usuarios set ${sets.join(', ')}
+          where id = ${add(id)}
+          returning id, email, cedula, nombre, rol, telefono, token_version,
+                    activo, es_admin, notificaciones_push_estado, created_at`,
+        params
+      );
+      return rows[0] ? adjuntarPerfiles(mapUsuario(rows[0])) : null;
+    },
+
+    async incrementarTokenVersion(id) {
+      if (!esUUID(id)) return null;
+      const { rows } = await query(
+        `update usuarios
+            set token_version = token_version + 1
+          where id = $1
+          returning id, email, cedula, nombre, rol, telefono, token_version,
+                    activo, es_admin, notificaciones_push_estado, created_at`,
+        [id]
+      );
+      return rows[0] ? adjuntarPerfiles(mapUsuario(rows[0])) : null;
     },
   },
 
@@ -886,6 +1002,22 @@ export const postgresRepo = {
         `${SQL_MEDICO} order by m.created_at asc limit 1`
       );
       return rows[0] ? mapMedicoEnriquecido(rows[0]) : null;
+    },
+
+    async sedePrincipal(medicoId) {
+      if (!esUUID(medicoId)) return null;
+      const { rows } = await query(
+        `select sede_id from medico_sede
+          where medico_id = $1
+          order by sede_id asc
+          limit 1`,
+        [medicoId]
+      );
+      if (rows[0]) return rows[0].sede_id;
+      const { rows: sedes } = await query(
+        'select id from sedes order by created_at asc limit 1'
+      );
+      return sedes[0]?.id ?? null;
     },
   },
 
@@ -1057,6 +1189,190 @@ export const postgresRepo = {
       );
       if (!rows[0]) return porDefecto;
       return rows[0].valor ?? porDefecto;
+    },
+  },
+
+  disponibilidad: {
+    async listarPlantilla(medicoId) {
+      if (!esUUID(medicoId)) return [];
+      const { rows } = await query(
+        `select id, medico_id, sede_id, dia_semana,
+                to_char(fecha_especifica, 'YYYY-MM-DD') as fecha_especifica,
+                to_char(hora_inicio, 'HH24:MI') as hora_inicio,
+                to_char(hora_fin, 'HH24:MI') as hora_fin,
+                duracion_slot_minutos, created_at
+           from disponibilidad
+          where medico_id = $1 and dia_semana is not null
+          order by dia_semana asc, hora_inicio asc`,
+        [medicoId]
+      );
+      return rows.map(mapDisponibilidad);
+    },
+
+    async reemplazarPlantilla(medicoId, { sedeId, bloques }) {
+      if (!esUUID(medicoId)) return [];
+      await withTransaction(async (client) => {
+        await client.query(
+          'delete from disponibilidad where medico_id = $1 and dia_semana is not null',
+          [medicoId]
+        );
+        for (const bloque of bloques) {
+          await client.query(
+            `insert into disponibilidad
+               (medico_id, sede_id, dia_semana, fecha_especifica, hora_inicio,
+                hora_fin, duracion_slot_minutos)
+             values ($1, $2, $3, null, $4::time, $5::time, $6)`,
+            [
+              medicoId,
+              bloque.sede_id ?? sedeId,
+              bloque.dia_semana,
+              bloque.hora_inicio,
+              bloque.hora_fin,
+              bloque.duracion_slot_minutos,
+            ]
+          );
+        }
+      });
+      return postgresRepo.disponibilidad.listarPlantilla(medicoId);
+    },
+  },
+
+  agendaBloqueos: {
+    async listar({ medicoId } = {}) {
+      const where = ['1 = 1'];
+      const params = [];
+      if (medicoId) {
+        if (!esUUID(medicoId)) return [];
+        params.push(medicoId);
+        where.push(`medico_id = $${params.length}`);
+      }
+      const { rows } = await query(
+        `select id, medico_id,
+                to_char(fecha_inicio, 'YYYY-MM-DD') as fecha_inicio,
+                to_char(fecha_fin, 'YYYY-MM-DD') as fecha_fin,
+                motivo, creado_por, created_at
+           from agenda_bloqueos
+          where ${where.join(' and ')}
+          order by fecha_inicio desc, fecha_fin desc`,
+        params
+      );
+      return rows.map(mapBloqueo);
+    },
+
+    async buscarPorId(id) {
+      if (!esUUID(id)) return null;
+      const { rows } = await query(
+        `select id, medico_id,
+                to_char(fecha_inicio, 'YYYY-MM-DD') as fecha_inicio,
+                to_char(fecha_fin, 'YYYY-MM-DD') as fecha_fin,
+                motivo, creado_por, created_at
+           from agenda_bloqueos where id = $1`,
+        [id]
+      );
+      return rows[0] ? mapBloqueo(rows[0]) : null;
+    },
+
+    async crear(datos) {
+      const { rows } = await query(
+        `insert into agenda_bloqueos
+           (medico_id, fecha_inicio, fecha_fin, motivo, creado_por)
+         values ($1, $2::date, $3::date, $4, $5)
+         returning id`,
+        [
+          datos.medico_id,
+          fechaDiaSQL(datos.fecha_inicio),
+          fechaDiaSQL(datos.fecha_fin),
+          datos.motivo ?? null,
+          datos.creado_por ?? null,
+        ]
+      );
+      return postgresRepo.agendaBloqueos.buscarPorId(rows[0].id);
+    },
+
+    async eliminar(id) {
+      if (!esUUID(id)) return false;
+      const { rowCount } = await query(
+        'delete from agenda_bloqueos where id = $1',
+        [id]
+      );
+      return rowCount > 0;
+    },
+  },
+
+  notificaciones: {
+    async crear(datos) {
+      const { rows } = await query(
+        `insert into notificaciones (usuario_id, tipo, titulo, mensaje, data)
+         values ($1, $2, $3, $4, $5::jsonb)
+         returning id, usuario_id, tipo, titulo, mensaje, data, leida, created_at`,
+        [
+          datos.usuario_id,
+          datos.tipo,
+          datos.titulo,
+          datos.mensaje ?? null,
+          JSON.stringify(datos.data ?? {}),
+        ]
+      );
+      return mapNotificacion(rows[0]);
+    },
+
+    async listarParaUsuario(usuarioId, { limite = 100 } = {}) {
+      if (!esUUID(usuarioId)) return [];
+      const { rows } = await query(
+        `select id, usuario_id, tipo, titulo, mensaje, data, leida, created_at
+           from notificaciones
+          where usuario_id = $1
+          order by created_at desc
+          limit $2`,
+        [usuarioId, limite]
+      );
+      return rows.map(mapNotificacion);
+    },
+
+    async contarNoLeidas(usuarioId) {
+      if (!esUUID(usuarioId)) return 0;
+      const { rows } = await query(
+        `select count(*)::int as total
+           from notificaciones
+          where usuario_id = $1 and leida = false`,
+        [usuarioId]
+      );
+      return rows[0]?.total ?? 0;
+    },
+
+    async marcarLeida(id, usuarioId) {
+      if (!esUUID(id) || !esUUID(usuarioId)) return null;
+      const { rows } = await query(
+        `update notificaciones set leida = true
+          where id = $1 and usuario_id = $2
+          returning id, usuario_id, tipo, titulo, mensaje, data, leida, created_at`,
+        [id, usuarioId]
+      );
+      return rows[0] ? mapNotificacion(rows[0]) : null;
+    },
+
+    async marcarTodasLeidas(usuarioId) {
+      if (!esUUID(usuarioId)) return 0;
+      const resultado = await query(
+        `update notificaciones set leida = true
+          where usuario_id = $1 and leida = false`,
+        [usuarioId]
+      );
+      return resultado.rowCount;
+    },
+
+    async existeParaCita(usuarioId, tipo, citaId, marca) {
+      if (!esUUID(usuarioId) || !esUUID(citaId)) return false;
+      const { rows } = await query(
+        `select data from notificaciones
+          where usuario_id = $1
+            and tipo = $2
+            and data->>'cita_id' = $3`,
+        [usuarioId, tipo, citaId]
+      );
+      return rows.some(
+        (row) => normalizarJson(row.data, {})?.recordatorio === marca
+      );
     },
   },
 
@@ -1266,6 +1582,129 @@ export const postgresRepo = {
       return buscarCitaPorId(id);
     },
 
+    async buscarPorFechaHora(medicoId, fechaHoraISO) {
+      if (!esUUID(medicoId)) return null;
+      const { rows } = await query(
+        `${SQL_CITA}
+          where c.medico_id = $1
+            and c.fecha_hora = $2::timestamptz
+            and c.eliminado_en is null
+          limit 1`,
+        [medicoId, fechaHoraISO]
+      );
+      return rows[0] ? mapCita(rows[0]) : null;
+    },
+
+    async eliminarDisponiblesFuturos(medicoId, desdeISO) {
+      if (!esUUID(medicoId)) return 0;
+      const resultado = await query(
+        `delete from citas
+          where medico_id = $1
+            and eliminado_en is null
+            and estado = 'disponible'
+            and fecha_hora >= $2::timestamptz`,
+        [medicoId, desdeISO]
+      );
+      return resultado.rowCount;
+    },
+
+    async crearSiNoExiste(datos) {
+      const { rows } = await query(
+        `insert into citas
+           (medico_id, paciente_id, sede_id, fecha_hora, duracion_minutos,
+            estado, hold_expira_en, confirmada_por, confirmada_en,
+            motivo_consulta, creado_por)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+         on conflict (medico_id, fecha_hora) do nothing
+         returning id`,
+        [
+          datos.medico_id,
+          datos.paciente_id ?? null,
+          datos.sede_id,
+          datos.fecha_hora,
+          datos.duracion_minutos ?? 30,
+          datos.estado ?? 'disponible',
+          datos.hold_expira_en ?? null,
+          datos.confirmada_por ?? null,
+          datos.confirmada_en ?? null,
+          datos.motivo_consulta ?? null,
+          datos.creado_por ?? null,
+        ]
+      );
+      if (!rows[0]) return null;
+      return buscarCitaPorId(rows[0].id);
+    },
+
+    async reagendar({
+      citaViejaId,
+      citaNuevaId,
+      estadoNuevo,
+      holdExpiraEn = null,
+      confirmadaPor = null,
+      confirmadaEn = null,
+    }) {
+      if (!esUUID(citaViejaId) || !esUUID(citaNuevaId)) return null;
+      if (citaViejaId === citaNuevaId) return null;
+      const nuevaId = await withTransaction(async (client) => {
+        const { rows } = await client.query(
+          `select id, estado, paciente_id, motivo_consulta
+             from citas
+            where id = any($1::uuid[])
+              and eliminado_en is null
+            order by id asc
+            for update`,
+          [[citaViejaId, citaNuevaId]]
+        );
+        const vieja = rows.find((row) => row.id === citaViejaId);
+        const nueva = rows.find((row) => row.id === citaNuevaId);
+        if (!vieja || !nueva) return null;
+        if (
+          !['apartada', 'confirmada', 'recordatorio_enviado'].includes(
+            vieja.estado
+          )
+        ) {
+          return null;
+        }
+        if (nueva.estado !== 'disponible') return null;
+
+        await client.query(
+          `update citas
+              set paciente_id = $2,
+                  motivo_consulta = $3,
+                  estado = $4,
+                  hold_expira_en = $5,
+                  confirmada_por = $6,
+                  confirmada_en = $7,
+                  updated_at = now()
+            where id = $1`,
+          [
+            citaNuevaId,
+            vieja.paciente_id,
+            vieja.motivo_consulta ?? null,
+            estadoNuevo,
+            holdExpiraEn,
+            confirmadaPor,
+            confirmadaEn,
+          ]
+        );
+        await client.query(
+          `update citas
+              set estado = 'disponible',
+                  paciente_id = null,
+                  motivo_consulta = null,
+                  hold_expira_en = null,
+                  confirmada_por = null,
+                  confirmada_en = null,
+                  updated_at = now()
+            where id = $1`,
+          [citaViejaId]
+        );
+        return citaNuevaId;
+      });
+      if (!nuevaId) return null;
+      return buscarCitaPorId(nuevaId);
+    },
+
     async liberarHoldsVencidos() {
       const resultado = await query(
         `update citas
@@ -1295,7 +1734,10 @@ export const postgresRepo = {
           returning id`,
         [ahora, limite]
       );
-      return resultado.rowCount;
+      const citas = await Promise.all(
+        resultado.rows.map((row) => buscarCitaPorId(row.id))
+      );
+      return citas.filter(Boolean);
     },
   },
 

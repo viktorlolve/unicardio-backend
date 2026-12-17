@@ -10,6 +10,7 @@ import {
   disponibles,
   mias,
   noAsistio,
+  reagendar,
 } from '../controllers/citas.controller.js';
 
 const router = Router();
@@ -24,5 +25,6 @@ router.post('/:id/confirmar', checkRol('medico', 'staff'), confirmar);
 router.post('/:id/cancelar', checkRol('paciente', 'medico', 'staff'), cancelar);
 router.post('/:id/completar', checkRol('medico', 'staff'), completar);
 router.post('/:id/no-asistio', checkRol('medico', 'staff'), noAsistio);
+router.post('/:id/reagendar', checkRol('medico', 'staff'), reagendar);
 
 export default router;

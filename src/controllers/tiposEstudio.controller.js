@@ -4,7 +4,7 @@ import { ErrorApp } from '../utils/ErrorApp.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { parametrosDeTipo } from '../utils/serializar.js';
 
-const CATEGORIAS = ['laboratorio', 'imagen', 'consulta', 'otro'];
+const CATEGORIAS = ['laboratorio', 'imagen', 'consulta', 'biometria', 'otro'];
 const TIPOS_DATO = ['numero', 'texto', 'texto_largo', 'fecha', 'seleccion'];
 
 const numeroOpcional = z.preprocess(

@@ -9,6 +9,17 @@ import {
 } from '../utils/acceso.js';
 import { examenResumen } from '../utils/serializar.js';
 import { fechaDiaSQL, fechaVenezuela } from '../utils/fechas.js';
+import { notificar } from '../utils/notificaciones.js';
+
+export async function notificarEstudioPaciente(paciente, estudio, nombreTipo) {
+  if (!paciente?.user_id) return;
+  await notificar(paciente.user_id, {
+    tipo: 'nuevo_estudio',
+    titulo: 'Nuevo estudio disponible',
+    mensaje: `Se cargó el estudio "${nombreTipo ?? 'clínico'}" en tu historial.`,
+    data: { estudio_id: estudio.id, ruta: '/paciente/estudios' },
+  });
+}
 
 const uuid = (mensaje) => z.string().uuid(mensaje);
 const estadoSchema = z.enum(['pendiente', 'completado']);
@@ -144,6 +155,10 @@ export const crear = asyncHandler(async (req, res) => {
     creado_por: req.usuario.id,
   });
 
+  if (estudio.visible_para_paciente !== false && estado === 'completado') {
+    await notificarEstudioPaciente(paciente, estudio, tipo.nombre);
+  }
+
   res.status(201).json({ datos: examenResumen(estudio) });
 });
 
@@ -187,5 +202,19 @@ export const actualizar = asyncHandler(async (req, res) => {
     cambios,
     req.usuario.id
   );
+
+  const estabaVisible =
+    estudio.visible_para_paciente !== false && estudio.estado === 'completado';
+  const ahoraVisible =
+    actualizado.visible_para_paciente !== false &&
+    actualizado.estado === 'completado';
+  if (!estabaVisible && ahoraVisible) {
+    await notificarEstudioPaciente(
+      paciente,
+      actualizado,
+      actualizado.tipo?.nombre ?? tipo.nombre
+    );
+  }
+
   res.json({ datos: examenResumen(actualizado) });
 });

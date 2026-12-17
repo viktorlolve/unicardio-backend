@@ -9,6 +9,7 @@ import {
 } from '../utils/acceso.js';
 import { examenResumen, parametrosDeTipo } from '../utils/serializar.js';
 import { fechaDiaSQL, fechaVenezuela } from '../utils/fechas.js';
+import { notificarEstudioPaciente } from './estudios.controller.js';
 
 const crearSchema = z.object({
   paciente_id: z.string().uuid('Paciente inválido.'),
@@ -158,6 +159,15 @@ export const cargarResultados = asyncHandler(async (req, res) => {
     valores,
     req.usuario.id
   );
+
+  const yaEstabaCompleto = examen.estado === 'completado';
+  if (
+    !yaEstabaCompleto &&
+    actualizado.visible_para_paciente !== false &&
+    actualizado.estado === 'completado'
+  ) {
+    await notificarEstudioPaciente(paciente, actualizado, tipo?.nombre);
+  }
 
   res.json({ datos: examenResumen(actualizado) });
 });

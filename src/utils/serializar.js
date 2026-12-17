@@ -341,7 +341,49 @@ export function datosUsuario(usuario) {
     rol: usuario.rol,
     cargo: cargoDe(usuario),
     telefono: usuario.telefono ?? null,
+    es_admin: usuario.es_admin === true,
+    notificaciones_push_estado: usuario.notificaciones_push_estado ?? 'no_preguntado',
     medico: medicoResumen(medico, usuario),
     paciente: pacienteBasico(paciente, usuario),
+  };
+}
+
+export function notificacionResumen(notificacion) {
+  if (!notificacion) return null;
+  return {
+    id: notificacion.id,
+    tipo: notificacion.tipo,
+    titulo: notificacion.titulo,
+    mensaje: notificacion.mensaje ?? null,
+    data:
+      notificacion.data && typeof notificacion.data === 'object'
+        ? notificacion.data
+        : {},
+    leida: notificacion.leida === true,
+    created_at: notificacion.created_at ?? null,
+  };
+}
+
+export function usuarioAdminResumen(usuario) {
+  if (!usuario) return null;
+  const medico = usuario.medico ?? null;
+  return {
+    id: usuario.id,
+    nombre: usuario.nombre,
+    email: usuario.email,
+    cedula: usuario.cedula ?? null,
+    telefono: usuario.telefono ?? null,
+    rol: usuario.rol,
+    activo: usuario.activo !== false,
+    es_admin: usuario.es_admin === true,
+    notificaciones_push_estado: usuario.notificaciones_push_estado ?? 'no_preguntado',
+    created_at: usuario.created_at ?? null,
+    medico: medico
+      ? {
+          id: medico.id,
+          especialidad: medico.especialidad ?? null,
+          cedula_profesional: medico.cedula_profesional ?? null,
+        }
+      : null,
   };
 }

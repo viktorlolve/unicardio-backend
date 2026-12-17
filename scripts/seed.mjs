@@ -120,6 +120,9 @@ async function main() {
         telefono: u.telefono ?? null,
         token_version: u.token_version ?? 0,
         activo: u.activo !== false,
+        es_admin: Boolean(u.es_admin),
+        notificaciones_push_estado:
+          u.notificaciones_push_estado ?? 'no_preguntado',
         created_at: u.created_at,
       });
     }
@@ -212,6 +215,31 @@ async function main() {
       });
     }
 
+    // ── Bloqueos de agenda y notificaciones ───────────────────────────────
+    for (const b of datos.agenda_bloqueos ?? []) {
+      await insertar(client, 'agenda_bloqueos', {
+        id: b.id,
+        medico_id: b.medico_id,
+        fecha_inicio: b.fecha_inicio,
+        fecha_fin: b.fecha_fin,
+        motivo: b.motivo ?? null,
+        creado_por: b.creado_por ?? null,
+        created_at: b.created_at,
+      });
+    }
+    for (const n of datos.notificaciones ?? []) {
+      await insertar(client, 'notificaciones', {
+        id: n.id,
+        usuario_id: n.usuario_id,
+        tipo: n.tipo,
+        titulo: n.titulo,
+        mensaje: n.mensaje ?? null,
+        data: JSON.stringify(n.data ?? {}),
+        leida: Boolean(n.leida),
+        created_at: n.created_at,
+      });
+    }
+
     // ── Tratamientos ──────────────────────────────────────────────────────
     for (const t of datos.tratamientos) {
       await insertar(client, 'tratamientos', {
@@ -265,6 +293,7 @@ async function main() {
         fecha: e.fecha,
         estado: e.estado,
         valores: JSON.stringify(e.valores ?? {}),
+        visible_para_paciente: e.visible_para_paciente !== false,
         creado_por: e.creado_por ?? null,
         modificado_por: e.modificado_por ?? null,
         created_at: e.created_at,

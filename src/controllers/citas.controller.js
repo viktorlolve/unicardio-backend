@@ -5,6 +5,7 @@ import { ErrorApp } from '../utils/ErrorApp.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { medicoDe, pacienteDe, puedeVerPaciente } from '../utils/acceso.js';
 import { citaResumen } from '../utils/serializar.js';
+import { fechaHoraCitaTexto, notificar } from '../utils/notificaciones.js';
 import {
   fechaVenezuela,
   isoDesdeVenezuela,
@@ -16,6 +17,27 @@ import {
 const apartarSchema = z.object({
   motivo_consulta: z.string().trim().max(500).optional().or(z.literal('')),
 });
+
+const cancelarSchema = z.object({
+  motivo: z.string().trim().max(500).optional().or(z.literal('')),
+});
+
+const reagendarSchema = z.object({
+  nueva_fecha_hora: z.string().trim().min(1, 'Debe indicar la nueva fecha y hora.'),
+});
+
+async function usuarioPacienteDeCita(cita) {
+  if (!cita?.paciente_id) return null;
+  if (cita.paciente?.user_id) return cita.paciente.user_id;
+  const paciente = await repo.pacientes.buscarPorId(cita.paciente_id);
+  return paciente?.user_id ?? null;
+}
+
+async function notificarPacienteCita(cita, payload) {
+  const usuarioId = await usuarioPacienteDeCita(cita);
+  if (!usuarioId) return;
+  await notificar(usuarioId, payload);
+}
 
 function exigirCitaDelMedico(usuario, cita) {
   if (usuario.rol !== 'medico') return;
@@ -97,6 +119,13 @@ export const confirmar = asyncHandler(async (req, res) => {
     updated_at: ahora,
   });
 
+  await notificarPacienteCita(actualizada, {
+    tipo: 'cita_confirmada',
+    titulo: 'Cita confirmada',
+    mensaje: `Tu cita del ${fechaHoraCitaTexto(actualizada.fecha_hora)} fue confirmada.`,
+    data: { cita_id: actualizada.id, ruta: '/paciente/citas' },
+  });
+
   res.json({ datos: citaResumen(actualizada) });
 });
 
@@ -117,10 +146,105 @@ export const cancelar = asyncHandler(async (req, res) => {
     }
   }
 
+  const { motivo } = cancelarSchema.parse(req.body ?? {});
   const actualizada = await repo.citas.actualizar(cita.id, {
     estado: 'cancelada',
     hold_expira_en: null,
     updated_at: ahoraISO(),
+  });
+
+  await notificarPacienteCita(actualizada, {
+    tipo: 'cita_cancelada',
+    titulo: 'Cita cancelada',
+    mensaje: motivo
+      ? `Tu cita del ${fechaHoraCitaTexto(actualizada.fecha_hora)} fue cancelada. Motivo: ${motivo}`
+      : `Tu cita del ${fechaHoraCitaTexto(actualizada.fecha_hora)} fue cancelada.`,
+    data: { cita_id: actualizada.id, ruta: '/paciente/citas' },
+  });
+
+  res.json({ datos: citaResumen(actualizada) });
+});
+
+export const reagendar = asyncHandler(async (req, res) => {
+  const cita = await repo.citas.buscarPorId(req.params.id);
+  if (!cita) throw new ErrorApp(404, 'Cita no encontrada.');
+  exigirCitaDelMedico(req.usuario, cita);
+
+  if (!['apartada', 'confirmada', 'recordatorio_enviado'].includes(cita.estado)) {
+    throw new ErrorApp(409, 'Esta cita ya no se puede reagendar.');
+  }
+
+  const { nueva_fecha_hora } = reagendarSchema.parse(req.body ?? {});
+  const nuevaFecha = new Date(nueva_fecha_hora);
+  if (Number.isNaN(nuevaFecha.getTime())) {
+    throw new ErrorApp(400, 'Fecha y hora inválidas.');
+  }
+  if (nuevaFecha.getTime() <= Date.now()) {
+    throw new ErrorApp(409, 'No se puede reagendar a un horario que ya pasó.');
+  }
+  const nuevaISO = nuevaFecha.toISOString();
+
+  const bloqueos = await repo.agendaBloqueos.listar({ medicoId: cita.medico_id });
+  const diaNuevo = fechaVenezuela(nuevaISO);
+  if (
+    bloqueos.some(
+      (bloqueo) =>
+        bloqueo.fecha_inicio <= diaNuevo && diaNuevo <= bloqueo.fecha_fin
+    )
+  ) {
+    throw new ErrorApp(
+      409,
+      'El horario seleccionado está dentro de un bloqueo de agenda.'
+    );
+  }
+
+  const cupoNuevo = await repo.citas.buscarPorFechaHora(cita.medico_id, nuevaISO);
+  if (!cupoNuevo || cupoNuevo.estado !== 'disponible') {
+    throw new ErrorApp(
+      409,
+      'El horario seleccionado ya no está disponible. Seleccione otro.'
+    );
+  }
+
+  const ahora = ahoraISO();
+  let estadoNuevo;
+  let holdExpiraEn = null;
+  let confirmadaPor = null;
+  let confirmadaEn = null;
+
+  if (cita.estado === 'apartada') {
+    estadoNuevo = 'apartada';
+    const holdVigente =
+      cita.hold_expira_en && new Date(cita.hold_expira_en).getTime() > Date.now();
+    holdExpiraEn = holdVigente
+      ? cita.hold_expira_en
+      : sumarMinutos(ahora, env.holdMinutos);
+  } else {
+    estadoNuevo = 'confirmada';
+    confirmadaPor = cita.confirmada_por ?? req.usuario.id;
+    confirmadaEn = cita.confirmada_en ?? ahora;
+  }
+
+  const actualizada = await repo.citas.reagendar({
+    citaViejaId: cita.id,
+    citaNuevaId: cupoNuevo.id,
+    estadoNuevo,
+    holdExpiraEn,
+    confirmadaPor,
+    confirmadaEn,
+  });
+  if (!actualizada) {
+    throw new ErrorApp(
+      409,
+      'No se pudo reagendar la cita porque el cupo cambió de estado. Intente nuevamente.'
+    );
+  }
+
+  await notificarPacienteCita(actualizada, {
+    tipo: 'cita_reagendada',
+    titulo: 'Cita reagendada',
+    mensaje: `Tu cita fue reagendada para el ${fechaHoraCitaTexto(actualizada.fecha_hora)}.`,
+    data: { cita_id: actualizada.id, ruta: '/paciente/citas' },
   });
 
   res.json({ datos: citaResumen(actualizada) });

@@ -40,7 +40,7 @@ export function crearDatosDemo() {
   ];
 
   // ── Usuarios ─────────────────────────────────────────────────────────────
-  const usuario = (n, email, password, rol, nombre, telefono, cedula) => ({
+  const usuario = (n, email, password, rol, nombre, telefono, cedula, esAdmin = false) => ({
     id: uid(n),
     email,
     cedula,
@@ -50,11 +50,13 @@ export function crearDatosDemo() {
     telefono,
     token_version: 0,
     activo: true,
+    es_admin: esAdmin,
+    notificaciones_push_estado: 'no_preguntado',
     created_at: ahora,
   });
 
   const usuarios = [
-    usuario(1, 'ebujanda@unicardioha.com', 'Cardio2026*', 'medico', 'Dr. Enrique Bujanda', '+58 412-000-0001', 'V8765432'),
+    usuario(1, 'ebujanda@unicardioha.com', 'Cardio2026*', 'medico', 'Dr. Enrique Bujanda', '+58 412-000-0001', 'V8765432', true),
     usuario(2, 'nbujanda@unicardioha.com', 'Lab2026*', 'staff', 'Lic. Nathalie Bujanda', '+58 412-000-0002', 'V11223344'),
     usuario(3, 'paciente@unicardioha.com', 'Paciente2026*', 'paciente', 'María González', '+58 414-111-1111', 'V12345678'),
     usuario(4, 'jose.ramirez@demo.unicardioha.com', randomUUID(), 'paciente', 'José Ramírez', '+58 414-222-2222', 'V14567890'),
@@ -453,6 +455,17 @@ export function crearDatosDemo() {
       { clave: 'hallazgos', etiqueta: 'Hallazgos', tipo_dato: 'texto_largo' },
       { clave: 'conclusion', etiqueta: 'Conclusión', tipo_dato: 'texto_largo' },
     ], 60),
+    tipo(511, 'Composición corporal', 'biometria', [
+      { clave: 'peso', etiqueta: 'Peso', tipo_dato: 'numero', unidad: 'kg' },
+      { clave: 'imc', etiqueta: 'Índice de masa corporal', tipo_dato: 'numero', unidad: 'kg/m²', rango_min: 18.5, rango_max: 24.9 },
+      { clave: 'grasa_corporal', etiqueta: 'Grasa corporal', tipo_dato: 'numero', unidad: '%' },
+      { clave: 'masa_muscular', etiqueta: 'Masa muscular', tipo_dato: 'numero', unidad: '%' },
+      { clave: 'grasa_visceral', etiqueta: 'Grasa visceral', tipo_dato: 'numero', unidad: 'nivel', rango_min: 1, rango_max: 9 },
+      { clave: 'masa_osea', etiqueta: 'Masa ósea', tipo_dato: 'numero', unidad: 'kg' },
+      { clave: 'porcentaje_agua', etiqueta: 'Agua corporal', tipo_dato: 'numero', unidad: '%', rango_min: 50, rango_max: 65 },
+      { clave: 'edad_metabolica', etiqueta: 'Edad metabólica', tipo_dato: 'numero', unidad: 'años' },
+      { clave: 'tasa_metabolica_basal', etiqueta: 'Tasa metabólica basal', tipo_dato: 'numero', unidad: 'kcal' },
+    ], null, false),
   ];
 
   // ── Estudios (laboratorio, imagen, consultas) ────────────────────────────
@@ -491,6 +504,40 @@ export function crearDatosDemo() {
     estudio(1107, 405, 503, -6, 'completado', { glicemia: '92' }),
     estudio(1108, 406, 507, -8, 'completado', { hemoglobina_glicosilada: '7.2' }),
     estudio(1109, 403, 508, -1, 'pendiente'),
+    // Composición corporal (biometría) — tres tomas para el dashboard del paciente
+    estudio(1110, 401, 511, -90, 'completado', {
+      peso: '78.4',
+      imc: '27.1',
+      grasa_corporal: '33.5',
+      masa_muscular: '29.8',
+      grasa_visceral: '10',
+      masa_osea: '2.6',
+      porcentaje_agua: '47.2',
+      edad_metabolica: '52',
+      tasa_metabolica_basal: '1410',
+    }),
+    estudio(1111, 401, 511, -45, 'completado', {
+      peso: '76.2',
+      imc: '26.3',
+      grasa_corporal: '31.8',
+      masa_muscular: '30.6',
+      grasa_visceral: '9',
+      masa_osea: '2.6',
+      porcentaje_agua: '48.5',
+      edad_metabolica: '49',
+      tasa_metabolica_basal: '1425',
+    }),
+    estudio(1112, 401, 511, -5, 'completado', {
+      peso: '73.8',
+      imc: '25.4',
+      grasa_corporal: '30.1',
+      masa_muscular: '31.9',
+      grasa_visceral: '8',
+      masa_osea: '2.7',
+      porcentaje_agua: '50.3',
+      edad_metabolica: '46',
+      tasa_metabolica_basal: '1450',
+    }),
   ];
 
   // ── Citas de laboratorio (por día, cupo diario) ──────────────────────────
@@ -524,7 +571,9 @@ export function crearDatosDemo() {
     historia_clinica_base: [],
     configuracion,
     disponibilidad,
+    agenda_bloqueos: [],
     citas,
+    notificaciones: [],
     citas_laboratorio,
     documentos_clinicos,
     tratamientos,

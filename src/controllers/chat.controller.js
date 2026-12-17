@@ -4,6 +4,7 @@ import { ErrorApp } from '../utils/ErrorApp.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { medicoDe, pacienteDe, puedeVerPaciente } from '../utils/acceso.js';
 import { conversacionResumen, mensajeResumen } from '../utils/serializar.js';
+import { notificar } from '../utils/notificaciones.js';
 
 const crearSchema = z.object({
   paciente_id: z.string().uuid('Paciente inválido.').optional(),
@@ -110,6 +111,34 @@ export const enviar = asyncHandler(async (req, res) => {
     autor_rol: req.usuario.rol,
     contenido,
   });
+
+  const esPacienteAutor = req.usuario.rol === 'paciente';
+  let destinatarioId = null;
+  let ruta = '/paciente/chat';
+  if (esPacienteAutor) {
+    destinatarioId =
+      conversacion.medico?.user_id ??
+      (await repo.medicos.buscarPorId(conversacion.medico_id))?.user_id ??
+      null;
+    ruta = `/medico/chat/${conversacion.id}`;
+  } else {
+    destinatarioId =
+      conversacion.paciente?.user_id ??
+      (await repo.pacientes.buscarPorId(conversacion.paciente_id))?.user_id ??
+      null;
+    ruta = '/paciente/chat';
+  }
+
+  if (destinatarioId && destinatarioId !== req.usuario.id) {
+    const vistaPrevia =
+      contenido.length > 120 ? `${contenido.slice(0, 117)}...` : contenido;
+    await notificar(destinatarioId, {
+      tipo: 'mensaje_chat',
+      titulo: 'Nuevo mensaje de chat',
+      mensaje: vistaPrevia,
+      data: { conversacion_id: conversacion.id, ruta },
+    });
+  }
 
   res.status(201).json({ datos: mensajeResumen(mensaje) });
 });

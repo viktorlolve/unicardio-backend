@@ -11,6 +11,12 @@ import estudiosRoutes from './estudios.routes.js';
 import dashboardRoutes from './dashboard.routes.js';
 import publicoRoutes from './publico.routes.js';
 import citasLaboratorioRoutes from './citasLaboratorio.routes.js';
+import usuariosRoutes from './usuarios.routes.js';
+import notificacionesRoutes from './notificaciones.routes.js';
+import {
+  agendaBloqueosRouter,
+  disponibilidadRouter,
+} from './agenda.routes.js';
 import { listar as listarMedicos } from '../controllers/medicos.controller.js';
 import { verifyJWT } from '../middlewares/verifyJWT.js';
 
@@ -28,6 +34,10 @@ router.use('/laboratorio', laboratorioRoutes);
 router.use('/tipos-estudio', tiposEstudioRoutes);
 router.use('/estudios', estudiosRoutes);
 router.use('/dashboard', dashboardRoutes);
+router.use('/usuarios', usuariosRoutes);
+router.use('/notificaciones', notificacionesRoutes);
+router.use('/disponibilidad', disponibilidadRouter);
+router.use('/agenda-bloqueos', agendaBloqueosRouter);
 router.get('/medicos', verifyJWT, listarMedicos);
 
 export default router;

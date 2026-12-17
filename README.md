@@ -32,7 +32,7 @@ Mapeos relevantes al esquema real:
 - `usuarios.cargo` se deriva de `rol` en `src/utils/serializar.js`.
 - Errores PostgreSQL (`23505`, `23503`, `23514`, `22P02`) se traducen a respuestas HTTP claras en `src/middlewares/errorHandler.js`.
 
-> Las migraciones antiguas de `backend/migrations/` quedaron obsoletas frente a `cardiologia-schema.sql` y se retiraron.
+> Las migraciones antiguas de `backend/migrations/` quedaron obsoletas frente a `cardiologia-schema.sql` y se retiraron. Las migraciones versionadas desde 2026-12-15 están en `backend/migrations/`; la última (`2026-12-17-fase4-6-usuarios-agenda-notificaciones-biometria.sql`) añade `usuarios.es_admin`, `usuarios.notificaciones_push_estado`, `agenda_bloqueos`, `notificaciones`, la categoría `biometria` y el tipo “Composición corporal”. Fue aplicada en Supabase el 2026-12-17 y el Dr. Enrique Bujanda quedó como primer `es_admin`; el modo demo ya las incluye en el seed.
 
 ## Variables de entorno
 
@@ -63,7 +63,7 @@ src/
 ├── controllers/            Lógica por módulo (auth, citas, pacientes, laboratorio…)
 ├── data/store.js           Store demo en memoria
 ├── data/seed.js            Datos de demostración (forma de cardiologia-schema.sql)
-├── jobs/                   Expiración de holds y recordatorios
+├── jobs/                   Holds, recordatorios 48 h/mismo día y generación nocturna de cupos
 ├── middlewares/            JWT, roles y manejo centralizado de errores
 ├── repositories/           index.js (selección), demo.js, postgres.js
 ├── routes/                 Routers de Express
@@ -90,9 +90,9 @@ Códigos usados: `200`, `201`, `400`, `401`, `403`, `404`, `409`, `500`, `502` y
 
 ## Roles
 
-- `medico`: cartera propia, expedientes según visibilidad, agenda, tratamientos, documentos, laboratorio y chat.
-- `staff`: laboratorio clínico y apoyo administrativo. Ve todos los pacientes, confirma citas y carga resultados; no usa el chat clínico.
-- `paciente`: solo su perfil, citas, documentos, tratamientos, resultados y conversación con su médico regente.
+- `medico`: cartera propia, expedientes según visibilidad, agenda y configuración de su agenda, tratamientos, documentos, laboratorio y chat. Si además tiene `es_admin`, gestiona usuarios y agendas de otros médicos.
+- `staff`: laboratorio clínico y apoyo administrativo. Ve todos los pacientes, confirma/reagenda citas, carga resultados, configura agendas y genera cupos; no usa el chat clínico.
+- `paciente`: solo su perfil, citas, documentos, tratamientos, resultados, notificaciones, composición corporal y conversación con su médico regente.
 
 La regla de visibilidad del historial se valida en `src/utils/acceso.js`.
 

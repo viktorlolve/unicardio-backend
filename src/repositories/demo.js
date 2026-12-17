@@ -205,6 +205,9 @@ export const demoRepo = {
         telefono: datos.telefono ?? null,
         token_version: 0,
         activo: datos.activo ?? true,
+        // es_admin nunca se acepta desde el body: nace siempre en false.
+        es_admin: false,
+        notificaciones_push_estado: 'no_preguntado',
         created_at: ahoraISO(),
       };
       db.usuarios.push(usuario);
@@ -220,7 +223,40 @@ export const demoRepo = {
         created_at: ahoraISO(),
       };
       db.medicos.push(medico);
+      const sede = db.sedes[0];
+      if (sede) {
+        db.medico_sede.push({ medico_id: medico.id, sede_id: sede.id });
+      }
       return enrichMedico(medico);
+    },
+
+    async listarUsuarios({ rol } = {}) {
+      return db.usuarios
+        .filter((u) => !rol || u.rol === rol)
+        .slice()
+        .sort(
+          (a, b) =>
+            a.rol.localeCompare(b.rol) ||
+            String(a.nombre).localeCompare(String(b.nombre), 'es')
+        )
+        .map(enrichUsuario);
+    },
+
+    async actualizarUsuario(id, campos) {
+      const usuario = db.usuarios.find((u) => u.id === id);
+      if (!usuario) return null;
+      if (campos.activo !== undefined) usuario.activo = Boolean(campos.activo);
+      if (campos.notificaciones_push_estado !== undefined) {
+        usuario.notificaciones_push_estado = campos.notificaciones_push_estado;
+      }
+      return enrichUsuario(usuario);
+    },
+
+    async incrementarTokenVersion(id) {
+      const usuario = db.usuarios.find((u) => u.id === id);
+      if (!usuario) return null;
+      usuario.token_version = (usuario.token_version ?? 0) + 1;
+      return enrichUsuario(usuario);
     },
   },
 
@@ -255,6 +291,12 @@ export const demoRepo = {
 
     async primero() {
       return enrichMedico(db.medicos[0] ?? null);
+    },
+
+    async sedePrincipal(medicoId) {
+      const vinculo = db.medico_sede.find((ms) => ms.medico_id === medicoId);
+      if (vinculo) return vinculo.sede_id;
+      return db.sedes[0]?.id ?? null;
     },
   },
 
@@ -398,6 +440,157 @@ export const demoRepo = {
       const fila = (db.configuracion ?? []).find((item) => item.clave === clave);
       if (!fila) return porDefecto;
       return fila.valor ?? porDefecto;
+    },
+  },
+
+  disponibilidad: {
+    async listarPlantilla(medicoId) {
+      return (db.disponibilidad ?? [])
+        .filter((d) => d.medico_id === medicoId && d.dia_semana !== null && d.dia_semana !== undefined)
+        .slice()
+        .sort(
+          (a, b) =>
+            a.dia_semana - b.dia_semana ||
+            String(a.hora_inicio).localeCompare(String(b.hora_inicio))
+        )
+        .map((d) => ({ ...d }));
+    },
+
+    async reemplazarPlantilla(medicoId, { sedeId, bloques }) {
+      if (!Array.isArray(db.disponibilidad)) db.disponibilidad = [];
+      db.disponibilidad = db.disponibilidad.filter(
+        (d) => !(d.medico_id === medicoId && d.dia_semana !== null && d.dia_semana !== undefined)
+      );
+      const ahora = ahoraISO();
+      for (const bloque of bloques) {
+        db.disponibilidad.push({
+          id: randomUUID(),
+          medico_id: medicoId,
+          sede_id: bloque.sede_id ?? sedeId,
+          dia_semana: bloque.dia_semana,
+          fecha_especifica: null,
+          hora_inicio: bloque.hora_inicio,
+          hora_fin: bloque.hora_fin,
+          duracion_slot_minutos: bloque.duracion_slot_minutos,
+          created_at: ahora,
+        });
+      }
+      return demoRepo.disponibilidad.listarPlantilla(medicoId);
+    },
+  },
+
+  agendaBloqueos: {
+    async listar({ medicoId } = {}) {
+      return (db.agenda_bloqueos ?? [])
+        .filter((b) => !medicoId || b.medico_id === medicoId)
+        .slice()
+        .sort(
+          (a, b) =>
+            String(b.fecha_inicio).localeCompare(String(a.fecha_inicio)) ||
+            String(b.fecha_fin).localeCompare(String(a.fecha_fin))
+        )
+        .map((b) => ({
+          ...b,
+          fecha_inicio: fechaDiaSQL(b.fecha_inicio),
+          fecha_fin: fechaDiaSQL(b.fecha_fin),
+        }));
+    },
+
+    async buscarPorId(id) {
+      const bloqueo = (db.agenda_bloqueos ?? []).find((b) => b.id === id);
+      if (!bloqueo) return null;
+      return {
+        ...bloqueo,
+        fecha_inicio: fechaDiaSQL(bloqueo.fecha_inicio),
+        fecha_fin: fechaDiaSQL(bloqueo.fecha_fin),
+      };
+    },
+
+    async crear(datos) {
+      const bloqueo = {
+        id: randomUUID(),
+        medico_id: datos.medico_id,
+        fecha_inicio: fechaDiaSQL(datos.fecha_inicio),
+        fecha_fin: fechaDiaSQL(datos.fecha_fin),
+        motivo: datos.motivo ?? null,
+        creado_por: datos.creado_por ?? null,
+        created_at: ahoraISO(),
+      };
+      if (!Array.isArray(db.agenda_bloqueos)) db.agenda_bloqueos = [];
+      db.agenda_bloqueos.push(bloqueo);
+      return { ...bloqueo };
+    },
+
+    async eliminar(id) {
+      if (!Array.isArray(db.agenda_bloqueos)) return false;
+      const indice = db.agenda_bloqueos.findIndex((b) => b.id === id);
+      if (indice === -1) return false;
+      db.agenda_bloqueos.splice(indice, 1);
+      return true;
+    },
+  },
+
+  notificaciones: {
+    async crear(datos) {
+      const notificacion = {
+        id: randomUUID(),
+        usuario_id: datos.usuario_id,
+        tipo: datos.tipo,
+        titulo: datos.titulo,
+        mensaje: datos.mensaje ?? null,
+        data:
+          datos.data && typeof datos.data === 'object' ? { ...datos.data } : {},
+        leida: false,
+        created_at: ahoraISO(),
+      };
+      if (!Array.isArray(db.notificaciones)) db.notificaciones = [];
+      db.notificaciones.push(notificacion);
+      return { ...notificacion, data: { ...notificacion.data } };
+    },
+
+    async listarParaUsuario(usuarioId, { limite = 100 } = {}) {
+      return (db.notificaciones ?? [])
+        .filter((n) => n.usuario_id === usuarioId)
+        .slice()
+        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+        .slice(0, limite)
+        .map((n) => ({ ...n, data: { ...(n.data ?? {}) } }));
+    },
+
+    async contarNoLeidas(usuarioId) {
+      return (db.notificaciones ?? []).filter(
+        (n) => n.usuario_id === usuarioId && !n.leida
+      ).length;
+    },
+
+    async marcarLeida(id, usuarioId) {
+      const notificacion = (db.notificaciones ?? []).find(
+        (n) => n.id === id && n.usuario_id === usuarioId
+      );
+      if (!notificacion) return null;
+      notificacion.leida = true;
+      return { ...notificacion, data: { ...(notificacion.data ?? {}) } };
+    },
+
+    async marcarTodasLeidas(usuarioId) {
+      let marcadas = 0;
+      for (const notificacion of db.notificaciones ?? []) {
+        if (notificacion.usuario_id === usuarioId && !notificacion.leida) {
+          notificacion.leida = true;
+          marcadas += 1;
+        }
+      }
+      return marcadas;
+    },
+
+    async existeParaCita(usuarioId, tipo, citaId, marca) {
+      return (db.notificaciones ?? []).some(
+        (n) =>
+          n.usuario_id === usuarioId &&
+          n.tipo === tipo &&
+          n.data?.cita_id === citaId &&
+          n.data?.recordatorio === marca
+      );
     },
   },
 
@@ -573,6 +766,82 @@ export const demoRepo = {
       return enrichCita(cita);
     },
 
+    async buscarPorFechaHora(medicoId, fechaHoraISO) {
+      const objetivo = new Date(fechaHoraISO).getTime();
+      return enrichCita(
+        db.citas.find(
+          (c) =>
+            c.medico_id === medicoId &&
+            activo(c) &&
+            new Date(c.fecha_hora).getTime() === objetivo
+        ) ?? null
+      );
+    },
+
+    async eliminarDisponiblesFuturos(medicoId, desdeISO) {
+      const desdeMs = new Date(desdeISO).getTime();
+      let eliminados = 0;
+      for (let i = db.citas.length - 1; i >= 0; i -= 1) {
+        const cita = db.citas[i];
+        if (
+          cita.medico_id === medicoId &&
+          activo(cita) &&
+          cita.estado === 'disponible' &&
+          new Date(cita.fecha_hora).getTime() >= desdeMs
+        ) {
+          db.citas.splice(i, 1);
+          eliminados += 1;
+        }
+      }
+      return eliminados;
+    },
+
+    async crearSiNoExiste(datos) {
+      const fechaMs = new Date(datos.fecha_hora).getTime();
+      const existe = db.citas.some(
+        (c) =>
+          c.medico_id === datos.medico_id &&
+          new Date(c.fecha_hora).getTime() === fechaMs
+      );
+      if (existe) return null;
+      return demoRepo.citas.crear(datos);
+    },
+
+    async reagendar({
+      citaViejaId,
+      citaNuevaId,
+      estadoNuevo,
+      holdExpiraEn = null,
+      confirmadaPor = null,
+      confirmadaEn = null,
+    }) {
+      const vieja = db.citas.find((c) => c.id === citaViejaId && activo(c));
+      const nueva = db.citas.find((c) => c.id === citaNuevaId && activo(c));
+      if (!vieja || !nueva) return null;
+      if (!['apartada', 'confirmada', 'recordatorio_enviado'].includes(vieja.estado)) {
+        return null;
+      }
+      if (nueva.estado !== 'disponible') return null;
+
+      const ahora = ahoraISO();
+      nueva.paciente_id = vieja.paciente_id;
+      nueva.motivo_consulta = vieja.motivo_consulta ?? null;
+      nueva.estado = estadoNuevo;
+      nueva.hold_expira_en = holdExpiraEn;
+      nueva.confirmada_por = confirmadaPor;
+      nueva.confirmada_en = confirmadaEn;
+      nueva.updated_at = ahora;
+
+      vieja.estado = 'disponible';
+      vieja.paciente_id = null;
+      vieja.motivo_consulta = null;
+      vieja.hold_expira_en = null;
+      vieja.confirmada_por = null;
+      vieja.confirmada_en = null;
+      vieja.updated_at = ahora;
+      return enrichCita(nueva);
+    },
+
     async liberarHoldsVencidos() {
       const ahora = Date.now();
       let liberadas = 0;
@@ -597,7 +866,7 @@ export const demoRepo = {
     async marcarRecordatorios(ahora, limite) {
       const desdeMs = new Date(ahora).getTime();
       const hastaMs = new Date(limite).getTime();
-      let marcadas = 0;
+      const marcadas = [];
       for (const cita of db.citas) {
         const fechaMs = new Date(cita.fecha_hora).getTime();
         if (
@@ -608,7 +877,7 @@ export const demoRepo = {
         ) {
           cita.estado = 'recordatorio_enviado';
           cita.updated_at = ahoraISO();
-          marcadas += 1;
+          marcadas.push(enrichCita(cita));
         }
       }
       return marcadas;
