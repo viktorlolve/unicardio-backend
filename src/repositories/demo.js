@@ -57,6 +57,16 @@ const enrichCita = (cita) => {
   };
 };
 
+const enrichCitaLaboratorio = (cita) => {
+  if (!cita) return null;
+  const paciente = db.pacientes.find((p) => p.id === cita.paciente_id);
+  return {
+    ...cita,
+    fecha: fechaDiaSQL(cita.fecha),
+    paciente: enrichPaciente(paciente),
+  };
+};
+
 const enrichDocumento = (documento) => {
   if (!documento) return null;
   const paciente = db.pacientes.find((p) => p.id === documento.paciente_id);
@@ -380,6 +390,93 @@ export const demoRepo = {
       ficha.actualizado_por = usuarioId ?? null;
       ficha.updated_at = ahora;
       return { ...ficha };
+    },
+  },
+
+  configuracion: {
+    async obtener(clave, porDefecto = null) {
+      const fila = (db.configuracion ?? []).find((item) => item.clave === clave);
+      if (!fila) return porDefecto;
+      return fila.valor ?? porDefecto;
+    },
+  },
+
+  citasLaboratorio: {
+    async listar({ pacienteId, fecha, desde, hasta } = {}) {
+      const fechaFiltro = fecha ? fechaDiaSQL(fecha) : null;
+      const desdeFiltro = desde ? fechaDiaSQL(desde) : null;
+      const hastaFiltro = hasta ? fechaDiaSQL(hasta) : null;
+
+      let citas = (db.citas_laboratorio ?? []).filter(activo);
+      if (pacienteId) citas = citas.filter((c) => c.paciente_id === pacienteId);
+      if (fechaFiltro) citas = citas.filter((c) => fechaDiaSQL(c.fecha) === fechaFiltro);
+      if (desdeFiltro) {
+        citas = citas.filter((c) => fechaDiaSQL(c.fecha) >= desdeFiltro);
+      }
+      if (hastaFiltro) {
+        citas = citas.filter((c) => fechaDiaSQL(c.fecha) <= hastaFiltro);
+      }
+
+      citas = citas
+        .slice()
+        .sort(
+          (a, b) =>
+            String(fechaDiaSQL(a.fecha)).localeCompare(String(fechaDiaSQL(b.fecha))) ||
+            new Date(a.created_at) - new Date(b.created_at)
+        );
+      return citas.map(enrichCitaLaboratorio);
+    },
+
+    async buscarPorId(id) {
+      return enrichCitaLaboratorio(
+        (db.citas_laboratorio ?? []).find((c) => c.id === id && activo(c)) ?? null
+      );
+    },
+
+    async contarPorFechas(desde, hasta) {
+      const desdeFiltro = fechaDiaSQL(desde);
+      const hastaFiltro = fechaDiaSQL(hasta);
+      const conteos = {};
+      for (const cita of db.citas_laboratorio ?? []) {
+        if (!activo(cita) || cita.estado === 'cancelada') continue;
+        const fecha = fechaDiaSQL(cita.fecha);
+        if (fecha < desdeFiltro || fecha > hastaFiltro) continue;
+        conteos[fecha] = (conteos[fecha] ?? 0) + 1;
+      }
+      return conteos;
+    },
+
+    async crearConCupo(datos, cupo) {
+      const fecha = fechaDiaSQL(datos.fecha);
+      const ocupadas = (db.citas_laboratorio ?? []).filter(
+        (c) => activo(c) && c.estado !== 'cancelada' && fechaDiaSQL(c.fecha) === fecha
+      ).length;
+      if (ocupadas >= cupo) return { creada: false, id: null };
+
+      const ahora = ahoraISO();
+      const cita = {
+        id: randomUUID(),
+        paciente_id: datos.paciente_id,
+        fecha,
+        estado: 'confirmada',
+        creado_por: datos.creado_por ?? null,
+        created_at: ahora,
+        updated_at: ahora,
+        eliminado_en: null,
+      };
+      if (!Array.isArray(db.citas_laboratorio)) db.citas_laboratorio = [];
+      db.citas_laboratorio.push(cita);
+      return { creada: true, id: cita.id };
+    },
+
+    async actualizarEstado(id, estado) {
+      const cita = (db.citas_laboratorio ?? []).find(
+        (c) => c.id === id && activo(c)
+      );
+      if (!cita) return null;
+      cita.estado = estado;
+      cita.updated_at = ahoraISO();
+      return enrichCitaLaboratorio(cita);
     },
   },
 
@@ -769,6 +866,8 @@ export const demoRepo = {
             : [],
           visible_para_paciente_default:
             t.visible_para_paciente_default ?? t.categoria !== 'consulta',
+          precio: t.precio ?? null,
+          mostrar_publico: t.mostrar_publico ?? true,
         }));
     },
 
@@ -782,6 +881,8 @@ export const demoRepo = {
           : [],
         visible_para_paciente_default:
           tipo.visible_para_paciente_default ?? tipo.categoria !== 'consulta',
+        precio: tipo.precio ?? null,
+        mostrar_publico: tipo.mostrar_publico ?? true,
       };
     },
 
@@ -795,6 +896,8 @@ export const demoRepo = {
           : [],
         visible_para_paciente_default:
           datos.visible_para_paciente_default ?? datos.categoria !== 'consulta',
+        precio: datos.precio ?? null,
+        mostrar_publico: datos.mostrar_publico ?? true,
         activo: datos.activo ?? true,
         created_at: ahoraISO(),
       };
@@ -815,6 +918,10 @@ export const demoRepo = {
       if (campos.visible_para_paciente_default !== undefined) {
         tipo.visible_para_paciente_default =
           campos.visible_para_paciente_default;
+      }
+      if (campos.precio !== undefined) tipo.precio = campos.precio;
+      if (campos.mostrar_publico !== undefined) {
+        tipo.mostrar_publico = campos.mostrar_publico;
       }
       if (campos.activo !== undefined) tipo.activo = campos.activo;
       return { ...tipo };

@@ -381,13 +381,27 @@ export function crearDatosDemo() {
     mensaje(1006, 902, 4, 'paciente', 'Listo, doctor. Gracias.', false, 26),
   ];
 
+  // ── Configuración global ─────────────────────────────────────────────────
+  const configuracion = [
+    { clave: 'laboratorio_cupo_maximo_diario', valor: 30 },
+  ];
+
   // ── Tipos de estudio / catálogo ──────────────────────────────────────────
-  const tipo = (n, nombre, categoria, definicion_campos) => ({
+  const tipo = (
+    n,
+    nombre,
+    categoria,
+    definicion_campos,
+    precio = null,
+    mostrar_publico = true
+  ) => ({
     id: uid(n),
     nombre,
     categoria,
     definicion_campos,
     visible_para_paciente_default: categoria !== 'consulta',
+    precio,
+    mostrar_publico,
     activo: true,
     created_at: ahora,
   });
@@ -399,46 +413,46 @@ export function crearDatosDemo() {
       { clave: 'leucocitos', etiqueta: 'Leucocitos', tipo_dato: 'numero', unidad: '10³/µL', rango_min: 4.5, rango_max: 11 },
       { clave: 'plaquetas', etiqueta: 'Plaquetas', tipo_dato: 'numero', unidad: '10³/µL', rango_min: 150, rango_max: 450 },
       { clave: 'neutrofilos', etiqueta: 'Neutrófilos', tipo_dato: 'numero', unidad: '%', rango_min: 40, rango_max: 70 },
-    ]),
+    ], 20),
     tipo(502, 'Perfil lipídico', 'laboratorio', [
       { clave: 'colesterol_total', etiqueta: 'Colesterol total', tipo_dato: 'numero', unidad: 'mg/dL', rango_min: 125, rango_max: 200 },
       { clave: 'hdl', etiqueta: 'HDL', tipo_dato: 'numero', unidad: 'mg/dL', rango_min: 40, rango_max: 60 },
       { clave: 'ldl', etiqueta: 'LDL', tipo_dato: 'numero', unidad: 'mg/dL', rango_min: 0, rango_max: 100 },
       { clave: 'trigliceridos', etiqueta: 'Triglicéridos', tipo_dato: 'numero', unidad: 'mg/dL', rango_min: 0, rango_max: 150 },
-    ]),
+    ], 25),
     tipo(503, 'Glicemia en ayunas', 'laboratorio', [
       { clave: 'glicemia', etiqueta: 'Glicemia en ayunas', tipo_dato: 'numero', unidad: 'mg/dL', rango_min: 70, rango_max: 100 },
-    ]),
+    ], 10),
     tipo(504, 'Función renal', 'laboratorio', [
       { clave: 'creatinina', etiqueta: 'Creatinina', tipo_dato: 'numero', unidad: 'mg/dL', rango_min: 0.6, rango_max: 1.3 },
       { clave: 'urea', etiqueta: 'Urea', tipo_dato: 'numero', unidad: 'mg/dL', rango_min: 15, rango_max: 40 },
-    ]),
+    ], 18),
     tipo(505, 'Electrolitos séricos', 'laboratorio', [
       { clave: 'sodio', etiqueta: 'Sodio', tipo_dato: 'numero', unidad: 'mEq/L', rango_min: 135, rango_max: 145 },
       { clave: 'potasio', etiqueta: 'Potasio', tipo_dato: 'numero', unidad: 'mEq/L', rango_min: 3.5, rango_max: 5.1 },
       { clave: 'cloro', etiqueta: 'Cloro', tipo_dato: 'numero', unidad: 'mEq/L', rango_min: 98, rango_max: 107 },
-    ]),
+    ], 15),
     tipo(506, 'Perfil tiroideo', 'laboratorio', [
       { clave: 'tsh', etiqueta: 'TSH', tipo_dato: 'numero', unidad: 'µUI/mL', rango_min: 0.4, rango_max: 4 },
       { clave: 't4_libre', etiqueta: 'T4 libre', tipo_dato: 'numero', unidad: 'ng/dL', rango_min: 0.8, rango_max: 1.8 },
-    ]),
+    ], 30),
     tipo(507, 'Hemoglobina glicosilada (HbA1c)', 'laboratorio', [
       { clave: 'hemoglobina_glicosilada', etiqueta: 'Hemoglobina glicosilada', tipo_dato: 'numero', unidad: '%', rango_min: 4, rango_max: 5.6 },
-    ]),
+    ], 28),
     tipo(508, 'Coagulación (INR)', 'laboratorio', [
       { clave: 'inr', etiqueta: 'INR (tiempo de protrombina)', tipo_dato: 'numero', unidad: 'índice', rango_min: 0.8, rango_max: 1.2 },
-    ]),
+    ], 22),
     tipo(509, 'Consulta general', 'consulta', [
       { clave: 'motivo', etiqueta: 'Motivo de consulta', tipo_dato: 'texto' },
       { clave: 'examen_fisico', etiqueta: 'Examen físico', tipo_dato: 'texto_largo' },
       { clave: 'diagnostico', etiqueta: 'Diagnóstico', tipo_dato: 'texto' },
       { clave: 'plan', etiqueta: 'Plan', tipo_dato: 'texto_largo' },
-    ]),
+    ], 40),
     tipo(510, 'Ecocardiograma', 'imagen', [
       { clave: 'fraccion_eyeccion', etiqueta: 'Fracción de eyección', tipo_dato: 'numero', unidad: '%', rango_min: 55, rango_max: 70 },
       { clave: 'hallazgos', etiqueta: 'Hallazgos', tipo_dato: 'texto_largo' },
       { clave: 'conclusion', etiqueta: 'Conclusión', tipo_dato: 'texto_largo' },
-    ]),
+    ], 60),
   ];
 
   // ── Estudios (laboratorio, imagen, consultas) ────────────────────────────
@@ -479,6 +493,28 @@ export function crearDatosDemo() {
     estudio(1109, 403, 508, -1, 'pendiente'),
   ];
 
+  // ── Citas de laboratorio (por día, cupo diario) ──────────────────────────
+  const citaLaboratorio = (n, pacienteId, dias, estado = 'confirmada') => ({
+    id: uid(n),
+    paciente_id: uid(pacienteId),
+    fecha: dia(dias),
+    estado,
+    creado_por: uid(2),
+    created_at: ahora,
+    updated_at: ahora,
+    eliminado_en: null,
+  });
+
+  const citas_laboratorio = [
+    citaLaboratorio(1201, 401, 0, 'completada'),
+    citaLaboratorio(1202, 402, 0, 'confirmada'),
+    citaLaboratorio(1203, 403, 0, 'confirmada'),
+    citaLaboratorio(1204, 404, 0, 'cancelada'),
+    citaLaboratorio(1205, 405, 1, 'confirmada'),
+    citaLaboratorio(1206, 406, 1, 'confirmada'),
+    citaLaboratorio(1207, 401, 2, 'confirmada'),
+  ];
+
   return {
     sedes,
     usuarios,
@@ -486,8 +522,10 @@ export function crearDatosDemo() {
     medico_sede,
     pacientes,
     historia_clinica_base: [],
+    configuracion,
     disponibilidad,
     citas,
+    citas_laboratorio,
     documentos_clinicos,
     tratamientos,
     conversaciones,

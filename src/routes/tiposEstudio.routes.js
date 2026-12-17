@@ -11,7 +11,7 @@ const router = Router();
 router.use(verifyJWT);
 
 router.get('/', checkRol('medico', 'staff'), listar);
-router.post('/', checkRol('medico'), crear);
-router.patch('/:id', checkRol('medico'), actualizar);
+router.post('/', checkRol('medico', 'staff'), crear);
+router.patch('/:id', checkRol('medico', 'staff'), actualizar);
 
 export default router;

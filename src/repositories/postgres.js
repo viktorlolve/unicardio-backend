@@ -443,12 +443,18 @@ const SQL_DOCUMENTO = `
 // ───────────────────────────── Estudios / laboratorio ─────────────────────────────
 
 function mapTipoEstudio(row) {
+  const precio =
+    row.precio === null || row.precio === undefined || row.precio === ''
+      ? null
+      : Number(row.precio);
   return {
     id: row.id,
     nombre: row.nombre,
     categoria: row.categoria,
     definicion_campos: normalizarJson(row.definicion_campos, []),
     visible_para_paciente_default: row.visible_para_paciente_default ?? true,
+    precio: Number.isFinite(precio) ? precio : null,
+    mostrar_publico: row.mostrar_publico ?? true,
     activo: row.activo,
     created_at: iso(row.created_at),
   };
@@ -550,6 +556,53 @@ async function buscarTipoEstudioPorId(id) {
     id,
   ]);
   return rows[0] ? mapTipoEstudio(rows[0]) : null;
+}
+
+// ───────────────────────────── Citas de laboratorio ─────────────────────────────
+
+function mapCitaLaboratorio(row) {
+  return {
+    id: row.id,
+    paciente_id: row.paciente_id,
+    fecha: row.fecha,
+    estado: row.estado,
+    creado_por: row.creado_por ?? null,
+    created_at: iso(row.created_at),
+    updated_at: iso(row.updated_at),
+    eliminado_en: iso(row.eliminado_en),
+    paciente: {
+      id: row.paciente_id,
+      user_id: row.p_user_id,
+      usuario: {
+        id: row.p_user_id,
+        email: row.pu_email,
+        cedula: row.pu_cedula ?? null,
+        nombre: row.pu_nombre,
+        telefono: row.pu_telefono ?? null,
+        rol: row.pu_rol,
+      },
+    },
+  };
+}
+
+const SQL_CITA_LABORATORIO = `
+  select cl.id, cl.paciente_id, to_char(cl.fecha, 'YYYY-MM-DD') as fecha,
+         cl.estado, cl.creado_por, cl.created_at, cl.updated_at,
+         cl.eliminado_en,
+         p.user_id as p_user_id,
+         pu.email as pu_email, pu.cedula as pu_cedula, pu.nombre as pu_nombre,
+         pu.telefono as pu_telefono, pu.rol as pu_rol
+    from citas_laboratorio cl
+    join pacientes p on p.id = cl.paciente_id
+    join usuarios pu on pu.id = p.user_id`;
+
+async function buscarCitaLaboratorioPorId(id) {
+  if (!esUUID(id)) return null;
+  const { rows } = await query(
+    `${SQL_CITA_LABORATORIO} where cl.id = $1 and cl.eliminado_en is null`,
+    [id]
+  );
+  return rows[0] ? mapCitaLaboratorio(rows[0]) : null;
 }
 
 // ───────────────────────────── Chat ─────────────────────────────
@@ -996,6 +1049,104 @@ export const postgresRepo = {
     },
   },
 
+  configuracion: {
+    async obtener(clave, porDefecto = null) {
+      const { rows } = await query(
+        'select valor from configuracion where clave = $1',
+        [clave]
+      );
+      if (!rows[0]) return porDefecto;
+      return rows[0].valor ?? porDefecto;
+    },
+  },
+
+  citasLaboratorio: {
+    async listar({ pacienteId, fecha, desde, hasta } = {}) {
+      const where = ['cl.eliminado_en is null'];
+      const params = [];
+      const add = (valor) => {
+        params.push(valor);
+        return `$${params.length}`;
+      };
+      if (pacienteId) {
+        if (!esUUID(pacienteId)) return [];
+        where.push(`cl.paciente_id = ${add(pacienteId)}`);
+      }
+      if (fecha) where.push(`cl.fecha = ${add(fecha)}::date`);
+      if (desde) where.push(`cl.fecha >= ${add(desde)}::date`);
+      if (hasta) where.push(`cl.fecha <= ${add(hasta)}::date`);
+
+      const { rows } = await query(
+        `${SQL_CITA_LABORATORIO}
+          where ${where.join(' and ')}
+          order by cl.fecha asc, cl.created_at asc`,
+        params
+      );
+      return rows.map(mapCitaLaboratorio);
+    },
+
+    async buscarPorId(id) {
+      return buscarCitaLaboratorioPorId(id);
+    },
+
+    async contarPorFechas(desde, hasta) {
+      const { rows } = await query(
+        `select to_char(fecha, 'YYYY-MM-DD') as fecha, count(*)::int as total
+           from citas_laboratorio
+          where eliminado_en is null
+            and estado <> 'cancelada'
+            and fecha >= $1::date
+            and fecha <= $2::date
+          group by fecha`,
+        [desde, hasta]
+      );
+      const conteos = {};
+      for (const row of rows) conteos[row.fecha] = row.total;
+      return conteos;
+    },
+
+    async crearConCupo(datos, cupo) {
+      return withTransaction(async (client) => {
+        // Serializa las reservas por día para evitar sobrecupo por concurrencia.
+        await client.query('select pg_advisory_xact_lock(hashtext($1))', [
+          `citas_laboratorio:${datos.fecha}`,
+        ]);
+        const { rows: conteo } = await client.query(
+          `select count(*)::int as total
+             from citas_laboratorio
+            where fecha = $1::date
+              and eliminado_en is null
+              and estado <> 'cancelada'`,
+          [datos.fecha]
+        );
+        if ((conteo[0]?.total ?? 0) >= cupo) {
+          return { creada: false, id: null };
+        }
+        const { rows } = await client.query(
+          `insert into citas_laboratorio
+             (paciente_id, fecha, estado, creado_por)
+           values ($1, $2::date, 'confirmada', $3)
+           returning id`,
+          [datos.paciente_id, datos.fecha, datos.creado_por ?? null]
+        );
+        return { creada: true, id: rows[0].id };
+      });
+    },
+
+    async actualizarEstado(id, estado) {
+      if (!esUUID(id)) return null;
+      const { rows } = await query(
+        `update citas_laboratorio
+            set estado = $2, updated_at = now()
+          where id = $1 and eliminado_en is null
+          returning id`,
+        [id, estado]
+      );
+      if (!rows[0]) return null;
+      return buscarCitaLaboratorioPorId(id);
+    },
+  },
+
   citas: {
     async buscarPorId(id) {
       return buscarCitaPorId(id);
@@ -1436,14 +1587,16 @@ export const postgresRepo = {
       const { rows } = await query(
         `insert into tipos_estudio
            (nombre, categoria, definicion_campos,
-            visible_para_paciente_default, activo)
-         values ($1, $2, $3::jsonb, $4, $5)
+            visible_para_paciente_default, precio, mostrar_publico, activo)
+         values ($1, $2, $3::jsonb, $4, $5, $6, $7)
          returning *`,
         [
           datos.nombre,
           datos.categoria,
           JSON.stringify(datos.definicion_campos ?? []),
           datos.visible_para_paciente_default ?? true,
+          datos.precio ?? null,
+          datos.mostrar_publico ?? true,
           datos.activo ?? true,
         ]
       );
@@ -1469,6 +1622,10 @@ export const postgresRepo = {
         sets.push(
           `visible_para_paciente_default = ${add(campos.visible_para_paciente_default)}`
         );
+      }
+      if (campos.precio !== undefined) sets.push(`precio = ${add(campos.precio)}`);
+      if (campos.mostrar_publico !== undefined) {
+        sets.push(`mostrar_publico = ${add(campos.mostrar_publico)}`);
       }
       if (campos.activo !== undefined) sets.push(`activo = ${add(campos.activo)}`);
       if (!sets.length) return buscarTipoEstudioPorId(id);

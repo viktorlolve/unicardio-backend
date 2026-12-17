@@ -9,14 +9,18 @@ import laboratorioRoutes from './laboratorio.routes.js';
 import tiposEstudioRoutes from './tiposEstudio.routes.js';
 import estudiosRoutes from './estudios.routes.js';
 import dashboardRoutes from './dashboard.routes.js';
+import publicoRoutes from './publico.routes.js';
+import citasLaboratorioRoutes from './citasLaboratorio.routes.js';
 import { listar as listarMedicos } from '../controllers/medicos.controller.js';
 import { verifyJWT } from '../middlewares/verifyJWT.js';
 
 const router = Router();
 
 router.use('/auth', authRoutes);
+router.use('/publico', publicoRoutes);
 router.use('/pacientes', pacientesRoutes);
 router.use('/citas', citasRoutes);
+router.use('/citas-laboratorio', citasLaboratorioRoutes);
 router.use('/documentos', documentosRoutes);
 router.use('/tratamientos', tratamientosRoutes);
 router.use('/conversaciones', chatRoutes);

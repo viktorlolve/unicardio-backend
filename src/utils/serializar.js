@@ -306,6 +306,29 @@ export function conversacionResumen(
   };
 }
 
+export function citaLaboratorioResumen(cita) {
+  if (!cita) return null;
+  const paciente = cita.paciente ?? null;
+  const usuario = paciente?.usuario ?? null;
+  return {
+    id: cita.id,
+    paciente_id: cita.paciente_id,
+    fecha: fechaDiaAPI(cita.fecha),
+    estado: cita.estado,
+    creado_por: cita.creado_por ?? null,
+    created_at: cita.created_at ?? null,
+    updated_at: cita.updated_at ?? null,
+    paciente: paciente
+      ? {
+          id: paciente.id,
+          user_id: paciente.user_id ?? null,
+          nombre: usuario?.nombre ?? paciente.nombre ?? 'Paciente',
+          cedula: usuario?.cedula ?? paciente.cedula ?? null,
+        }
+      : null,
+  };
+}
+
 export function datosUsuario(usuario) {
   if (!usuario) return null;
   const medico = usuario.medico ?? null;

@@ -12,6 +12,21 @@ const numeroOpcional = z.preprocess(
   z.coerce.number().nullable().optional()
 );
 
+const precioOpcional = z.preprocess(
+  (valor) =>
+    valor === undefined
+      ? undefined
+      : valor === '' || valor === null
+        ? null
+        : valor,
+  z.coerce
+    .number()
+    .min(0, 'El precio no puede ser negativo.')
+    .max(99999999.99, 'El precio es demasiado alto.')
+    .nullable()
+    .optional()
+);
+
 const campoSchema = z.object({
   clave: z
     .string()
@@ -32,6 +47,8 @@ const crearTipoSchema = z.object({
   categoria: z.enum(CATEGORIAS),
   definicion_campos: z.array(campoSchema).max(80).optional(),
   visible_para_paciente_default: z.boolean().optional(),
+  precio: precioOpcional,
+  mostrar_publico: z.boolean().optional(),
   activo: z.boolean().optional(),
 });
 
@@ -40,6 +57,8 @@ const actualizarTipoSchema = z.object({
   categoria: z.enum(CATEGORIAS).optional(),
   definicion_campos: z.array(campoSchema).max(80).optional(),
   visible_para_paciente_default: z.boolean().optional(),
+  precio: precioOpcional,
+  mostrar_publico: z.boolean().optional(),
   activo: z.boolean().optional(),
 });
 
@@ -101,6 +120,8 @@ export const crear = asyncHandler(async (req, res) => {
     definicion_campos: definicion,
     visible_para_paciente_default:
       body.visible_para_paciente_default ?? body.categoria !== 'consulta',
+    precio: body.precio ?? null,
+    mostrar_publico: body.mostrar_publico ?? true,
     activo: body.activo ?? true,
   });
 
@@ -121,6 +142,10 @@ export const actualizar = asyncHandler(async (req, res) => {
   if (body.visible_para_paciente_default !== undefined) {
     cambios.visible_para_paciente_default =
       body.visible_para_paciente_default;
+  }
+  if (body.precio !== undefined) cambios.precio = body.precio;
+  if (body.mostrar_publico !== undefined) {
+    cambios.mostrar_publico = body.mostrar_publico;
   }
   if (body.activo !== undefined) cambios.activo = body.activo;
 

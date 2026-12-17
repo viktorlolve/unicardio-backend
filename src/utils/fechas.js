@@ -63,6 +63,24 @@ export function fechaDiaAPI(valor) {
   return ymd ? `${ymd}T12:00:00.000Z` : null;
 }
 
+export function esFechaValida(valor) {
+  const texto = String(valor ?? '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(texto)) return false;
+  const fecha = new Date(`${texto}T12:00:00Z`);
+  return (
+    !Number.isNaN(fecha.getTime()) &&
+    fecha.toISOString().slice(0, 10) === texto
+  );
+}
+
+export function sumarDiasFecha(valor, dias) {
+  const ymd = fechaDiaSQL(valor);
+  if (!ymd) return null;
+  const fecha = new Date(`${ymd}T12:00:00Z`);
+  fecha.setUTCDate(fecha.getUTCDate() + dias);
+  return fecha.toISOString().slice(0, 10);
+}
+
 export function minutosDesdeMedianoche(hora) {
   const [h, m] = hora.split(':').map(Number);
   return h * 60 + m;

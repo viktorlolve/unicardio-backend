@@ -94,6 +94,9 @@ async function main() {
           nombre: tipo.nombre,
           categoria: tipo.categoria,
           definicion_campos: JSON.stringify(tipo.definicion_campos ?? []),
+          visible_para_paciente_default: tipo.visible_para_paciente_default ?? true,
+          precio: tipo.precio ?? null,
+          mostrar_publico: tipo.mostrar_publico !== false,
           activo: tipo.activo !== false,
           created_at: tipo.created_at,
         });
@@ -149,6 +152,30 @@ async function main() {
         created_at: p.created_at,
         updated_at: p.updated_at,
         eliminado_en: p.eliminado_en ?? null,
+      });
+    }
+
+    // ── Configuración global ──────────────────────────────────────────────
+    for (const c of datos.configuracion ?? []) {
+      await client.query(
+        `insert into configuracion (clave, valor)
+         values ($1, $2::jsonb)
+         on conflict (clave) do nothing`,
+        [c.clave, JSON.stringify(c.valor)]
+      );
+    }
+
+    // ── Citas de laboratorio (por día) ────────────────────────────────────
+    for (const c of datos.citas_laboratorio ?? []) {
+      await insertar(client, 'citas_laboratorio', {
+        id: c.id,
+        paciente_id: c.paciente_id,
+        fecha: c.fecha,
+        estado: c.estado ?? 'confirmada',
+        creado_por: c.creado_por ?? null,
+        created_at: c.created_at,
+        updated_at: c.updated_at,
+        eliminado_en: c.eliminado_en ?? null,
       });
     }
 
