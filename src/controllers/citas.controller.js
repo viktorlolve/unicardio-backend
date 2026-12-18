@@ -4,7 +4,7 @@ import { repo } from '../repositories/index.js';
 import { ErrorApp } from '../utils/ErrorApp.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { medicoDe, pacienteDe, puedeVerPaciente } from '../utils/acceso.js';
-import { citaResumen } from '../utils/serializar.js';
+import { citaLaboratorioResumen, citaResumen } from '../utils/serializar.js';
 import { fechaHoraCitaTexto, notificar } from '../utils/notificaciones.js';
 import {
   fechaVenezuela,
@@ -289,6 +289,24 @@ export const mias = asyncHandler(async (req, res) => {
 
   const citas = await repo.citas.listar({ pacienteId: paciente.id });
   res.json({ datos: citas.map((cita) => citaResumen(cita)) });
+});
+
+export const hoy = asyncHandler(async (req, res) => {
+  const citasMedicas = await repo.citas.agendaHoy({
+    medicoId:
+      req.usuario.rol === 'medico' ? medicoDe(req.usuario)?.id : undefined,
+  });
+
+  const citasLaboratorio = await repo.citasLaboratorio.listar({
+    fecha: fechaVenezuela(),
+  });
+
+  res.json({
+    datos: {
+      citas_medicas: citasMedicas.map((cita) => citaResumen(cita)),
+      citas_laboratorio: citasLaboratorio.map((cita) => citaLaboratorioResumen(cita)),
+    },
+  });
 });
 
 export const agenda = asyncHandler(async (req, res) => {

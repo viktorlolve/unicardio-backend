@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { repo } from '../repositories/index.js';
 import { ErrorApp } from '../utils/ErrorApp.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
+import { medicoDe } from '../utils/acceso.js';
 import { parametrosDeTipo } from '../utils/serializar.js';
 
 const CATEGORIAS = ['laboratorio', 'imagen', 'consulta', 'biometria', 'otro'];
@@ -40,6 +41,8 @@ const campoSchema = z.object({
   rango_min: numeroOpcional,
   rango_max: numeroOpcional,
   opciones: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
+  seccion: z.string().trim().max(160).optional().or(z.literal('')),
+  grupo: z.string().trim().max(160).optional().or(z.literal('')),
 });
 
 const crearTipoSchema = z.object({
@@ -86,6 +89,8 @@ function normalizarCampos(campos = []) {
       normalizado.rango_max = campo.rango_max;
     }
     if (campo.opciones?.length) normalizado.opciones = campo.opciones;
+    if (campo.seccion) normalizado.seccion = campo.seccion;
+    if (campo.grupo) normalizado.grupo = campo.grupo;
     return normalizado;
   });
 }
@@ -103,9 +108,26 @@ export const listar = asyncHandler(async (req, res) => {
     throw new ErrorApp(400, 'Categoría de estudio inválida.');
   }
 
+  const incluirInactivos = String(req.query.incluir_inactivos) === 'true';
+  const ordenarPorUso = String(req.query.ordenar_por_uso) === 'true';
+
+  if (ordenarPorUso) {
+    const medicoPropio = medicoDe(req.usuario);
+    const medicoId = req.query.medico_id
+      ? String(req.query.medico_id)
+      : medicoPropio?.id ?? null;
+
+    const tipos = await repo.laboratorio.listarTiposOrdenPorUso({
+      medicoId,
+      categoria,
+      incluirInactivos,
+    });
+    return res.json({ datos: tipos.map(conParametros) });
+  }
+
   const tipos = await repo.laboratorio.listarTipos({
     categoria,
-    incluirInactivos: String(req.query.incluir_inactivos) === 'true',
+    incluirInactivos,
   });
   res.json({ datos: tipos.map(conParametros) });
 });

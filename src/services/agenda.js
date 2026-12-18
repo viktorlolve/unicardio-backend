@@ -33,6 +33,7 @@ export async function generarCuposMedico(
   for (let i = 0; i < dias; i += 1) {
     const ymd = sumarDiasFecha(desdeHoy, i);
     const diaSemana = new Date(`${ymd}T12:00:00Z`).getUTCDay();
+    if (diaSemana === 4) continue; // jueves: no hay consulta médica programada
     const bloqueado = bloqueos.some(
       (bloqueo) => bloqueo.fecha_inicio <= ymd && ymd <= bloqueo.fecha_fin
     );

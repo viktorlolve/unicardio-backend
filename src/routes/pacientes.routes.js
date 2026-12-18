@@ -11,6 +11,7 @@ import {
   listar,
   miPerfil,
   obtenerHistoriaClinica,
+  preRegistro,
 } from '../controllers/pacientes.controller.js';
 
 const router = Router();
@@ -18,6 +19,7 @@ router.use(verifyJWT);
 
 router.get('/mi-perfil', checkRol('paciente'), miPerfil);
 router.get('/', checkRol('medico', 'staff'), listar);
+router.post('/pre-registro', checkRol('medico', 'staff'), preRegistro);
 router.post('/', checkRol('medico', 'staff'), crear);
 router.get('/:id/historial', checkRol('medico'), historial);
 router.get(

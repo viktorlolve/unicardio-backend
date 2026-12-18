@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { db } from '../data/store.js';
-import { ahoraISO, fechaDiaSQL } from '../utils/fechas.js';
+import { ahoraISO, fechaDiaSQL, fechaVenezuela, mismoDiaVenezuela } from '../utils/fechas.js';
 import { normalizarCedula } from '../utils/cedula.js';
 
 /**
@@ -150,7 +150,12 @@ const enrichUsuario = (usuario) => {
   const medico = db.medicos.find((m) => m.user_id === usuario.id) ?? null;
   const paciente =
     db.pacientes.find((p) => p.user_id === usuario.id && !p.eliminado_en) ?? null;
-  return { ...usuario, medico, paciente };
+  return {
+    ...usuario,
+    cuenta_activada: usuario.cuenta_activada === true,
+    medico,
+    paciente,
+  };
 };
 
 export const demoRepo = {
@@ -158,7 +163,7 @@ export const demoRepo = {
     async buscarUsuarioPorEmail(email) {
       const normalizado = String(email || '').toLowerCase();
       const usuario = db.usuarios.find(
-        (u) => u.email.toLowerCase() === normalizado
+        (u) => (u.email || '').toLowerCase() === normalizado
       );
       return enrichUsuario(usuario ?? null);
     },
@@ -184,7 +189,7 @@ export const demoRepo = {
 
     async existeEmail(email) {
       const normalizado = String(email || '').toLowerCase();
-      return db.usuarios.some((u) => u.email.toLowerCase() === normalizado);
+      return db.usuarios.some((u) => (u.email || '').toLowerCase() === normalizado);
     },
 
     async existeCedula(cedula) {
@@ -205,6 +210,7 @@ export const demoRepo = {
         telefono: datos.telefono ?? null,
         token_version: 0,
         activo: datos.activo ?? true,
+        cuenta_activada: true,
         // es_admin nunca se acepta desde el body: nace siempre en false.
         es_admin: false,
         notificaciones_push_estado: 'no_preguntado',
@@ -212,6 +218,44 @@ export const demoRepo = {
       };
       db.usuarios.push(usuario);
       return enrichUsuario(usuario);
+    },
+
+    async buscarUsuarioPorCedulaSinActivar(cedula) {
+      const normalizada = normalizarCedula(cedula);
+      const usuario = db.usuarios.find(
+        (u) => normalizarCedula(u.cedula) === normalizada && u.cuenta_activada === false
+      );
+      return enrichUsuario(usuario ?? null);
+    },
+
+    async activarCuenta(usuarioId, datos) {
+      const usuario = db.usuarios.find((u) => u.id === usuarioId && u.cuenta_activada === false);
+      if (!usuario) return null;
+      usuario.password_hash = datos.password_hash;
+      if (datos.email !== undefined) usuario.email = datos.email;
+      usuario.cuenta_activada = true;
+      return enrichUsuario(usuario);
+    },
+
+    async crearUsuarioPreRegistro(datos) {
+      const ahora = ahoraISO();
+      const nuevoUsuario = {
+        id: randomUUID(),
+        email: datos.email ?? null,
+        cedula: datos.cedula,
+        password_hash: null,
+        rol: 'paciente',
+        nombre: datos.nombre,
+        telefono: datos.telefono ?? null,
+        token_version: 0,
+        activo: true,
+        cuenta_activada: false,
+        es_admin: false,
+        notificaciones_push_estado: 'no_preguntado',
+        created_at: ahora,
+      };
+      db.usuarios.push(nuevoUsuario);
+      return enrichUsuario(nuevoUsuario);
     },
 
     async crearMedico(datos) {
@@ -338,21 +382,27 @@ export const demoRepo = {
       );
     },
 
-    async crear({ usuario, paciente }) {
+    async crear({ usuario, usuarioId, paciente }) {
       const ahora = ahoraISO();
-      const nuevoUsuario = {
-        id: randomUUID(),
-        email: usuario.email,
-        cedula: usuario.cedula ?? null,
-        password_hash: usuario.password_hash,
-        rol: 'paciente',
-        nombre: usuario.nombre,
-        telefono: usuario.telefono ?? null,
-        token_version: 0,
-        activo: true,
-        created_at: ahora,
-      };
-      db.usuarios.push(nuevoUsuario);
+      let nuevoUsuario = usuarioId
+        ? db.usuarios.find((u) => u.id === usuarioId)
+        : null;
+      if (!nuevoUsuario) {
+        nuevoUsuario = {
+          id: randomUUID(),
+          email: usuario.email,
+          cedula: usuario.cedula ?? null,
+          password_hash: usuario.password_hash,
+          rol: 'paciente',
+          nombre: usuario.nombre,
+          telefono: usuario.telefono ?? null,
+          token_version: 0,
+          activo: true,
+          cuenta_activada: true,
+          created_at: ahora,
+        };
+        db.usuarios.push(nuevoUsuario);
+      }
 
       const nuevoPaciente = {
         id: randomUUID(),
@@ -778,6 +828,16 @@ export const demoRepo = {
       );
     },
 
+    async agendaHoy({ medicoId } = {}) {
+      const hoy = fechaVenezuela();
+      let citas = db.citas.filter(
+        (c) => activo(c) && c.estado !== 'disponible' && mismoDiaVenezuela(c.fecha_hora, hoy)
+      );
+      if (medicoId) citas = citas.filter((c) => c.medico_id === medicoId);
+      citas = citas.slice().sort((a, b) => new Date(a.fecha_hora) - new Date(b.fecha_hora));
+      return citas.map(enrichCita);
+    },
+
     async eliminarDisponiblesFuturos(medicoId, desdeISO) {
       const desdeMs = new Date(desdeISO).getTime();
       let eliminados = 0;
@@ -1153,6 +1213,49 @@ export const demoRepo = {
         precio: tipo.precio ?? null,
         mostrar_publico: tipo.mostrar_publico ?? true,
       };
+    },
+
+    async listarTiposOrdenPorUso({ medicoId, categoria, incluirInactivos = false } = {}) {
+      let tipos = db.tipos_estudio.filter(
+        (t) => incluirInactivos || t.activo !== false
+      );
+      if (categoria) tipos = tipos.filter((t) => t.categoria === categoria);
+      const conteos = {};
+      for (const e of db.estudios ?? []) {
+        if (!activo(e)) continue;
+        if (medicoId && e.medico_id !== medicoId) continue;
+        conteos[e.tipo_estudio_id] = (conteos[e.tipo_estudio_id] ?? 0) + 1;
+      }
+      return tipos
+        .slice()
+        .sort((a, b) => (conteos[b.id] ?? 0) - (conteos[a.id] ?? 0) || a.nombre.localeCompare(b.nombre))
+        .map((t) => ({
+          ...t,
+          definicion_campos: Array.isArray(t.definicion_campos) ? t.definicion_campos : [],
+          visible_para_paciente_default:
+            t.visible_para_paciente_default ?? t.categoria !== 'consulta',
+          precio: t.precio ?? null,
+          mostrar_publico: t.mostrar_publico ?? true,
+          uso_por_medico: conteos[t.id] ?? 0,
+        }));
+    },
+
+    async buscarUltimoEstudio({ pacienteId, tipoEstudioId } = {}) {
+      if (!pacienteId || !tipoEstudioId) return null;
+      const previos = (db.estudios ?? [])
+        .filter(
+          (e) =>
+            e.paciente_id === pacienteId &&
+            e.tipo_estudio_id === tipoEstudioId &&
+            activo(e)
+        )
+        .sort(
+          (a, b) =>
+            String(b.fecha ?? '').localeCompare(String(a.fecha ?? '')) ||
+            new Date(b.created_at) - new Date(a.created_at)
+        );
+      if (!previos.length) return null;
+      return enrichEstudio(previos[0]);
     },
 
     async crearTipo(datos) {

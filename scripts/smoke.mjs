@@ -292,6 +292,186 @@ const main = async () => {
     console.log('· Registro del segundo médico omitido (ya existe).');
   }
 
+  // ── Fase 7: pre-registro, activación, vista Hoy y crear estudios ──────
+  const baseCedula = Number(String(Date.now()).slice(-6));
+  const cedulaPre = `V1${baseCedula}0`;
+  const pre = await pedir('/pacientes/pre-registro', {
+    method: 'POST',
+    token: staff.token,
+    body: {
+      nombre: 'Paciente Smoke Uno',
+      cedula: cedulaPre,
+      telefono: '04140000001',
+    },
+  });
+  ok(
+    'pre-registro (staff) crea ficha sin contraseña ni cuenta activada',
+    pre.status === 201 &&
+      pre.json.datos?.usuario?.cuenta_activada === false &&
+      pre.json.datos?.usuario?.email === null
+  );
+
+  const loginPre = await pedir('/auth/login', {
+    method: 'POST',
+    body: { email: cedulaPre, password: 'Cualquiera123*' },
+  });
+  ok(
+    'paciente pre-registrado no puede iniciar sesión hasta activar su cuenta',
+    loginPre.status === 403 && /activada/i.test(loginPre.json.error || '')
+  );
+
+  const registroPre = await pedir('/auth/registro-paciente', {
+    method: 'POST',
+    body: {
+      cedula: cedulaPre,
+      email: `smoke.${baseCedula}@example.com`,
+      password: 'Paciente2026*',
+      nombre: 'Paciente Smoke Uno',
+    },
+  });
+  ok(
+    'registro-paciente con cédula pre-registrada sugiere activar la cuenta',
+    registroPre.status === 409 && /activ/i.test(registroPre.json.error || '')
+  );
+
+  const activarInexistente = await pedir('/auth/activar-cuenta', {
+    method: 'POST',
+    body: { cedula: `V9${baseCedula}9`, password: 'Paciente2026*' },
+  });
+  ok(
+    'activar-cuenta con cédula inexistente da error claro (no 500)',
+    activarInexistente.status === 404 && Boolean(activarInexistente.json.error)
+  );
+
+  const emailActivacion = `smoke.${baseCedula}@example.com`;
+  const activar = await pedir('/auth/activar-cuenta', {
+    method: 'POST',
+    body: { cedula: cedulaPre, password: 'Paciente2026*', email: emailActivacion },
+  });
+  ok(
+    'activar-cuenta define contraseña y activa la cuenta',
+    activar.status === 200 && activar.json.datos?.usuario?.cuenta_activada === true
+  );
+
+  const activarDeNuevo = await pedir('/auth/activar-cuenta', {
+    method: 'POST',
+    body: { cedula: cedulaPre, password: 'Otra2026*' },
+  });
+  ok(
+    'activar-cuenta con cédula ya activada da error claro (no 500)',
+    activarDeNuevo.status === 409 && Boolean(activarDeNuevo.json.error)
+  );
+
+  const loginActivado = await pedir('/auth/login', {
+    method: 'POST',
+    body: { email: cedulaPre, password: 'Paciente2026*' },
+  });
+  ok(
+    'paciente activado puede iniciar sesión con cédula y contraseña',
+    loginActivado.status === 200 && Boolean(loginActivado.json.datos?.token)
+  );
+
+  const preNullA = await pedir('/pacientes/pre-registro', {
+    method: 'POST',
+    token: medico.token,
+    body: {
+      nombre: 'Paciente Sin Correo A',
+      cedula: `V1${baseCedula}1`,
+      telefono: '04140000002',
+    },
+  });
+  const preNullB = await pedir('/pacientes/pre-registro', {
+    method: 'POST',
+    token: medico.token,
+    body: {
+      nombre: 'Paciente Sin Correo B',
+      cedula: `V1${baseCedula}2`,
+      telefono: '04140000003',
+    },
+  });
+  ok(
+    'dos usuarios con email = null pueden coexistir',
+    preNullA.status === 201 &&
+      preNullB.status === 201 &&
+      preNullA.json.datos?.usuario?.email === null &&
+      preNullB.json.datos?.usuario?.email === null
+  );
+
+  const hoyVista = await pedir('/agenda/hoy', { token: staff.token });
+  const citasMedicasHoy = hoyVista.json.datos?.citas_medicas ?? [];
+  const citasLabHoy = hoyVista.json.datos?.citas_laboratorio ?? [];
+  ok(
+    'vista Hoy devuelve citas médicas y de laboratorio',
+    hoyVista.status === 200 &&
+      Array.isArray(citasMedicasHoy) &&
+      Array.isArray(citasLabHoy) &&
+      citasMedicasHoy.length > 0 &&
+      citasLabHoy.length > 0
+  );
+  ok(
+    'vista Hoy ordena las citas médicas por hora sin mezclar estados con laboratorio',
+    citasMedicasHoy.every(
+      (c, i) =>
+        i === 0 ||
+        new Date(citasMedicasHoy[i - 1].fecha_hora) <= new Date(c.fecha_hora)
+    ) &&
+      citasLabHoy.every((c) => c.fecha && c.fecha_hora === undefined)
+  );
+
+  const citaHoyCompletable = citasMedicasHoy.find((c) =>
+    ['confirmada', 'recordatorio_enviado'].includes(c.estado)
+  );
+  if (citaHoyCompletable) {
+    const completada = await pedir(`/citas/${citaHoyCompletable.id}/completar`, {
+      method: 'POST',
+      token: staff.token,
+    });
+    ok(
+      'botón Llegó: completar cita médica de hoy sin abrir el detalle',
+      completada.status === 200 && completada.json.datos?.estado === 'completada'
+    );
+  }
+
+  const tiposUso = await pedir('/tipos-estudio?ordenar_por_uso=true', {
+    token: medico.token,
+  });
+  const listaTiposUso = tiposUso.json.datos ?? [];
+  ok(
+    'tipos de estudio ordenados por uso del médico',
+    tiposUso.status === 200 &&
+      listaTiposUso.length > 0 &&
+      listaTiposUso.every(
+        (t, i) =>
+          i === 0 ||
+          (listaTiposUso[i - 1].uso_por_medico ?? 0) >= (t.uso_por_medico ?? 0)
+      )
+  );
+
+  let ultimoConDatos = null;
+  let ultimoVacio = false;
+  for (const pac of pacientes.json.datos) {
+    for (const tipo of listaTiposUso) {
+      const r = await pedir(
+        `/estudios/ultimo?paciente_id=${pac.id}&tipo_estudio_id=${tipo.id}`,
+        { token: medico.token }
+      );
+      if (r.status === 200 && r.json.datos && !ultimoConDatos) {
+        ultimoConDatos = r.json.datos;
+      }
+      if (r.status === 200 && r.json.datos === null) ultimoVacio = true;
+      if (ultimoConDatos && ultimoVacio) break;
+    }
+    if (ultimoConDatos && ultimoVacio) break;
+  }
+  ok(
+    'estudios/ultimo devuelve el estudio previo del paciente y tipo',
+    Boolean(ultimoConDatos && ultimoConDatos.id)
+  );
+  ok(
+    'estudios/ultimo devuelve datos null si no hay estudio previo del tipo',
+    ultimoVacio
+  );
+
   console.log(fallos === 0 ? '\nTodo OK.' : `\n${fallos} prueba(s) fallaron.`);
   process.exitCode = fallos === 0 ? 0 : 1;
 };

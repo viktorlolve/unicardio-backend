@@ -120,6 +120,7 @@ async function main() {
         telefono: u.telefono ?? null,
         token_version: u.token_version ?? 0,
         activo: u.activo !== false,
+        cuenta_activada: u.cuenta_activada !== false,
         es_admin: Boolean(u.es_admin),
         notificaciones_push_estado:
           u.notificaciones_push_estado ?? 'no_preguntado',

@@ -1,9 +1,16 @@
 import { repo } from '../repositories/index.js';
 import { fechaVenezuela, horaVenezuela } from './fechas.js';
 
-/** Texto legible de una cita en hora de Venezuela. */
+/** Devuelve una fecha YYYY-MM-DD en hora de Venezuela formateada como dd/mm/yyyy. */
+export function fechaVenezuelaLegible(fechaISO = new Date()) {
+  const ymd = fechaVenezuela(fechaISO);
+  const [anio, mes, dia] = ymd.split('-');
+  return `${dia}/${mes}/${anio}`;
+}
+
+/** Texto legible de una cita en hora de Venezuela (fecha en dd/mm/yyyy). */
 export function fechaHoraCitaTexto(fechaHora) {
-  return `${fechaVenezuela(fechaHora)} a las ${horaVenezuela(fechaHora)}`;
+  return `${fechaVenezuelaLegible(fechaHora)} a las ${horaVenezuela(fechaHora)}`;
 }
 
 /** Crea una notificación in-app para un usuario (si existe). */

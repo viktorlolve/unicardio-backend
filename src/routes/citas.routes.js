@@ -8,6 +8,7 @@ import {
   completar,
   confirmar,
   disponibles,
+  hoy,
   mias,
   noAsistio,
   reagendar,
@@ -18,6 +19,7 @@ router.use(verifyJWT);
 
 router.get('/disponibles', disponibles);
 router.get('/mias', checkRol('paciente'), mias);
+router.get('/hoy', checkRol('medico', 'staff'), hoy);
 router.get('/agenda', checkRol('medico', 'staff'), agenda);
 
 router.post('/:id/apartar', checkRol('paciente'), apartar);

@@ -10,6 +10,7 @@ import {
 import { examenResumen } from '../utils/serializar.js';
 import { fechaDiaSQL, fechaVenezuela } from '../utils/fechas.js';
 import { notificar } from '../utils/notificaciones.js';
+import { generarPdfEstudio, nombreArchivoPdf } from '../services/pdfEstudio.js';
 
 export async function notificarEstudioPaciente(paciente, estudio, nombreTipo) {
   if (!paciente?.user_id) return;
@@ -122,6 +123,30 @@ export const listar = asyncHandler(async (req, res) => {
   res.json({ datos: estudios.map(examenResumen) });
 });
 
+const ultimoSchema = z.object({
+  paciente_id: uuid('Paciente inválido.'),
+  tipo_estudio_id: uuid('Tipo de estudio inválido.'),
+});
+
+/**
+ * Último estudio previo de un paciente para un tipo dado.
+ * Devuelve { datos: null } (200) cuando no existe uno.
+ */
+export const ultimo = asyncHandler(async (req, res) => {
+  const { paciente_id: pacienteId, tipo_estudio_id: tipoId } =
+    ultimoSchema.parse(req.query);
+
+  const paciente = await repo.pacientes.buscarPorId(pacienteId);
+  exigirPacienteVisible(req.usuario, paciente);
+
+  const estudio = await repo.laboratorio.buscarUltimoEstudio({
+    pacienteId: paciente.id,
+    tipoEstudioId: tipoId,
+  });
+
+  res.json({ datos: estudio ? examenResumen(estudio) : null });
+});
+
 export const crear = asyncHandler(async (req, res) => {
   const body = crearSchema.parse(req.body);
   const paciente = await repo.pacientes.buscarPorId(body.paciente_id);
@@ -217,4 +242,29 @@ export const actualizar = asyncHandler(async (req, res) => {
   }
 
   res.json({ datos: examenResumen(actualizado) });
+});
+
+/** Descarga el informe PDF genérico del estudio (secciones + valores). */
+export const descargarPdf = asyncHandler(async (req, res) => {
+  const estudio = await repo.laboratorio.buscarEstudio(req.params.id);
+  if (!estudio) throw new ErrorApp(404, 'Estudio no encontrado.');
+
+  const paciente = await repo.pacientes.buscarPorId(estudio.paciente_id);
+  exigirPacienteVisible(req.usuario, paciente);
+
+  if (req.usuario.rol === 'paciente' && estudio.visible_para_paciente === false) {
+    throw new ErrorApp(404, 'Estudio no encontrado.');
+  }
+
+  const resumen = examenResumen(estudio);
+  const pdf = await generarPdfEstudio({ estudio: resumen, paciente });
+  const nombre = nombreArchivoPdf(resumen);
+
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="estudio-${resumen.id}.pdf"; filename*=UTF-8''${encodeURIComponent(nombre)}`
+  );
+  res.setHeader('Content-Length', pdf.length);
+  res.end(pdf);
 });

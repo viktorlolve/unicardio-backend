@@ -1,5 +1,5 @@
 import { query, withTransaction } from '../config/db.js';
-import { ahoraISO, fechaDiaSQL } from '../utils/fechas.js';
+import { ahoraISO, fechaDiaSQL, fechaVenezuela, isoDesdeVenezuela, sumarDiasFecha } from '../utils/fechas.js';
 import { normalizarCedula } from '../utils/cedula.js';
 
 /**
@@ -34,11 +34,12 @@ const normalizarJson = (valor, porDefecto) => {
 const mapUsuario = (row, incluirPassword = false) => {
   const usuario = {
     id: row.id,
-    email: row.email,
+    email: row.email ?? null,
     cedula: row.cedula ?? null,
     nombre: row.nombre,
     rol: row.rol,
     telefono: row.telefono ?? null,
+    cuenta_activada: row.cuenta_activada === true,
     token_version: row.token_version,
     activo: row.activo,
     es_admin: row.es_admin === true,
@@ -784,8 +785,8 @@ export const postgresRepo = {
     async buscarUsuarioPorEmail(email) {
       const { rows } = await query(
         `select id, email, cedula, password_hash, nombre, rol, telefono,
-                token_version, activo, es_admin, notificaciones_push_estado,
-                created_at
+                cuenta_activada, token_version, activo, es_admin,
+                notificaciones_push_estado, created_at
            from usuarios
           where lower(email) = lower($1)
           limit 1`,
@@ -798,8 +799,8 @@ export const postgresRepo = {
     async buscarUsuarioPorCedula(cedula) {
       const { rows } = await query(
         `select id, email, cedula, password_hash, nombre, rol, telefono,
-                token_version, activo, es_admin, notificaciones_push_estado,
-                created_at
+                cuenta_activada, token_version, activo, es_admin,
+                notificaciones_push_estado, created_at
            from usuarios
           where upper(cedula) = $1
           limit 1`,
@@ -819,8 +820,9 @@ export const postgresRepo = {
     async buscarUsuarioPorId(id) {
       if (!esUUID(id)) return null;
       const { rows } = await query(
-        `select id, email, cedula, nombre, rol, telefono, token_version, activo,
-                es_admin, notificaciones_push_estado, created_at
+        `select id, email, cedula, nombre, rol, telefono, cuenta_activada,
+                token_version, activo, es_admin, notificaciones_push_estado,
+                created_at
            from usuarios where id = $1`,
         [id]
       );
@@ -844,13 +846,85 @@ export const postgresRepo = {
       return rows.length > 0;
     },
 
+    /** Busca un usuario por cédula que aún no haya activado su cuenta. */
+    async buscarUsuarioPorCedulaSinActivar(cedula) {
+      const { rows } = await query(
+        `select id, email, cedula, password_hash, nombre, rol, telefono,
+                cuenta_activada, token_version, activo, es_admin,
+                notificaciones_push_estado, created_at
+           from usuarios
+          where upper(cedula) = $1
+            and cuenta_activada = false
+          limit 1`,
+        [normalizarCedula(cedula)]
+      );
+      if (!rows[0]) return null;
+      return adjuntarPerfiles(mapUsuario(rows[0], true));
+    },
+
+    /**
+     * Activa la cuenta de un paciente pre-registrado:
+     * define password_hash, agrega email si faltaba y marca cuenta_activada = true.
+     */
+    async activarCuenta(usuarioId, datos) {
+      if (!esUUID(usuarioId)) return null;
+      const sets = [];
+      const params = [];
+      const add = (valor) => {
+        params.push(valor);
+        return `$${params.length}`;
+      };
+      sets.push(`password_hash = ${add(datos.password_hash)}`);
+      sets.push(`cuenta_activada = true`);
+      if (datos.email !== undefined) {
+        sets.push(`email = ${add(datos.email)}`);
+      }
+      const { rows } = await query(
+        `update usuarios
+           set ${sets.join(', ')}
+         where id = ${add(usuarioId)}
+           and cuenta_activada = false
+         returning id, email, cedula, password_hash, nombre, rol, telefono,
+                   cuenta_activada, token_version, activo, es_admin,
+                   notificaciones_push_estado, created_at`,
+        params
+      );
+      if (!rows[0]) return null;
+      return adjuntarPerfiles(mapUsuario(rows[0], true));
+    },
+
+    /**
+     * Crea un usuario de paciente en pre-registro (sin contraseña,
+     * cuenta no activada). Usado por staff/médico en /pacientes/pre-registro.
+     */
+    async crearUsuarioPreRegistro(datos) {
+      const { rows } = await query(
+        `insert into usuarios
+           (email, cedula, password_hash, rol, nombre, telefono,
+            cuenta_activada, activo)
+         values ($1, $2, null, 'paciente', $3, $4, false, true)
+         returning id, email, cedula, nombre, rol, telefono,
+                   cuenta_activada, token_version, activo, es_admin,
+                   notificaciones_push_estado, created_at`,
+        [
+          datos.email ?? null,
+          datos.cedula,
+          datos.nombre,
+          datos.telefono ?? null,
+        ]
+      );
+      return adjuntarPerfiles(mapUsuario(rows[0]));
+    },
+
     async crearUsuario(datos) {
       const { rows } = await query(
         `insert into usuarios
-           (email, cedula, password_hash, rol, nombre, telefono, activo)
-         values ($1, $2, $3, $4, $5, $6, $7)
-         returning id, email, cedula, nombre, rol, telefono, token_version,
-                   activo, es_admin, notificaciones_push_estado, created_at`,
+           (email, cedula, password_hash, rol, nombre, telefono,
+            cuenta_activada, activo)
+         values ($1, $2, $3, $4, $5, $6, true, $7)
+         returning id, email, cedula, nombre, rol, telefono, cuenta_activada,
+                   token_version, activo, es_admin, notificaciones_push_estado,
+                   created_at`,
         [
           datos.email,
           datos.cedula ?? null,
@@ -890,8 +964,9 @@ export const postgresRepo = {
         where = 'where rol = $1';
       }
       const { rows } = await query(
-        `select id, email, cedula, nombre, rol, telefono, token_version, activo,
-                es_admin, notificaciones_push_estado, created_at
+        `select id, email, cedula, nombre, rol, telefono, cuenta_activada,
+                token_version, activo, es_admin, notificaciones_push_estado,
+                created_at
            from usuarios
            ${where}
           order by rol asc, nombre asc`,
@@ -925,8 +1000,9 @@ export const postgresRepo = {
       const { rows } = await query(
         `update usuarios set ${sets.join(', ')}
           where id = ${add(id)}
-          returning id, email, cedula, nombre, rol, telefono, token_version,
-                    activo, es_admin, notificaciones_push_estado, created_at`,
+          returning id, email, cedula, nombre, rol, telefono, cuenta_activada,
+                    token_version, activo, es_admin, notificaciones_push_estado,
+                    created_at`,
         params
       );
       return rows[0] ? adjuntarPerfiles(mapUsuario(rows[0])) : null;
@@ -938,8 +1014,9 @@ export const postgresRepo = {
         `update usuarios
             set token_version = token_version + 1
           where id = $1
-          returning id, email, cedula, nombre, rol, telefono, token_version,
-                    activo, es_admin, notificaciones_push_estado, created_at`,
+          returning id, email, cedula, nombre, rol, telefono, cuenta_activada,
+                    token_version, activo, es_admin, notificaciones_push_estado,
+                    created_at`,
         [id]
       );
       return rows[0] ? adjuntarPerfiles(mapUsuario(rows[0])) : null;
@@ -1060,21 +1137,26 @@ export const postgresRepo = {
       return rows[0] ? mapPaciente(rows[0]) : null;
     },
 
-    async crear({ usuario, paciente }) {
+    async crear({ usuario, usuarioId, paciente }) {
       const pacienteId = await withTransaction(async (client) => {
-        const nuevoUsuario = await client.query(
-          `insert into usuarios
-             (email, cedula, password_hash, rol, nombre, telefono, activo)
-           values ($1, $2, $3, 'paciente', $4, $5, true)
-           returning id`,
-          [
-            usuario.email,
-            usuario.cedula ?? null,
-            usuario.password_hash,
-            usuario.nombre,
-            usuario.telefono ?? null,
-          ]
-        );
+        let nuevoUsuarioId = usuarioId ?? null;
+        if (!nuevoUsuarioId) {
+          const nuevoUsuario = await client.query(
+            `insert into usuarios
+               (email, cedula, password_hash, rol, nombre, telefono,
+                cuenta_activada, activo)
+             values ($1, $2, $3, 'paciente', $4, $5, true, true)
+             returning id`,
+            [
+              usuario.email,
+              usuario.cedula ?? null,
+              usuario.password_hash,
+              usuario.nombre,
+              usuario.telefono ?? null,
+            ]
+          );
+          nuevoUsuarioId = nuevoUsuario.rows[0].id;
+        }
         const nuevoPaciente = await client.query(
           `insert into pacientes
              (user_id, medico_tratante_id, compartir_con_otros_medicos,
@@ -1082,13 +1164,13 @@ export const postgresRepo = {
            values ($1, $2, $3, $4, $5, $6)
            returning id`,
           [
-            nuevoUsuario.rows[0].id,
+            nuevoUsuarioId,
             paciente.medico_tratante_id ?? null,
             Boolean(paciente.compartir_con_otros_medicos),
             paciente.fecha_nacimiento
               ? fechaDiaSQL(paciente.fecha_nacimiento)
               : null,
-            paciente.telefono_contacto ?? usuario.telefono ?? null,
+            paciente.telefono_contacto ?? usuario?.telefono ?? null,
             paciente.creado_por ?? null,
           ]
         );
@@ -1595,6 +1677,30 @@ export const postgresRepo = {
       return rows[0] ? mapCita(rows[0]) : null;
     },
 
+    /** Citas médicas reservadas de hoy para la vista "Hoy" unificada. */
+    async agendaHoy({ medicoId } = {}) {
+      const hoy = fechaVenezuela();
+      const inicio = isoDesdeVenezuela(hoy, '00:00');
+      const fin = isoDesdeVenezuela(sumarDiasFecha(hoy, 1), '00:00');
+      const where = [
+        'c.eliminado_en is null',
+        "c.estado <> 'disponible'",
+        `c.fecha_hora >= $1::timestamptz`,
+        `c.fecha_hora < $2::timestamptz`,
+      ];
+      const params = [inicio, fin];
+      if (medicoId) {
+        if (!esUUID(medicoId)) return [];
+        params.push(medicoId);
+        where.push(`c.medico_id = $${params.length}`);
+      }
+      const { rows } = await query(
+        `${SQL_CITA} where ${where.join(' and ')} order by c.fecha_hora asc`,
+        params
+      );
+      return rows.map(mapCita);
+    },
+
     async eliminarDisponiblesFuturos(medicoId, desdeISO) {
       if (!esUUID(medicoId)) return 0;
       const resultado = await query(
@@ -2019,6 +2125,61 @@ export const postgresRepo = {
         params
       );
       return rows.map(mapTipoEstudio);
+    },
+
+    /** Tipos de estudio ordenados por uso del médico (conteo de estudios previos). */
+    async listarTiposOrdenPorUso({ medicoId, categoria, incluirInactivos = false } = {}) {
+      const where = ['1 = 1'];
+      const params = [];
+      const add = (valor) => {
+        params.push(valor);
+        return `$${params.length}`;
+      };
+      if (!incluirInactivos) where.push('t.activo = true');
+      if (categoria) {
+        where.push(`t.categoria = ${add(categoria)}`);
+      }
+      let filtroMedico = '';
+      if (medicoId) {
+        if (!esUUID(medicoId)) return [];
+        filtroMedico = `and e.medico_id = ${add(medicoId)}`;
+      }
+      const { rows } = await query(
+        `select t.id, t.nombre, t.categoria, t.definicion_campos,
+                t.visible_para_paciente_default, t.precio, t.mostrar_publico,
+                t.activo, t.created_at,
+                coalesce(te.uso_count, 0) as uso_count
+           from tipos_estudio t
+           left join lateral (
+             select count(*)::int as uso_count
+               from estudios e
+              where e.tipo_estudio_id = t.id
+                and e.eliminado_en is null
+                ${filtroMedico}
+           ) te on true
+          where ${where.join(' and ')}
+          order by uso_count desc, t.nombre asc`,
+        params
+      );
+      return rows.map((row) => ({
+        ...mapTipoEstudio(row),
+        uso_por_medico: row.uso_count ?? 0,
+      }));
+    },
+
+    /** Último estudio previo de un paciente para un tipo de estudio dado. */
+    async buscarUltimoEstudio({ pacienteId, tipoEstudioId } = {}) {
+      if (!esUUID(pacienteId) || !esUUID(tipoEstudioId)) return null;
+      const { rows } = await query(
+        `${SQL_ESTUDIO}
+          where e.paciente_id = $1
+            and e.tipo_estudio_id = $2
+            and e.eliminado_en is null
+          order by e.fecha desc, e.created_at desc
+          limit 1`,
+        [pacienteId, tipoEstudioId]
+      );
+      return rows[0] ? mapEstudio(rows[0]) : null;
     },
 
     async buscarTipo(id) {

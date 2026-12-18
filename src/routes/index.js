@@ -15,6 +15,7 @@ import usuariosRoutes from './usuarios.routes.js';
 import notificacionesRoutes from './notificaciones.routes.js';
 import {
   agendaBloqueosRouter,
+  agendaRouter,
   disponibilidadRouter,
 } from './agenda.routes.js';
 import { listar as listarMedicos } from '../controllers/medicos.controller.js';
@@ -36,6 +37,7 @@ router.use('/estudios', estudiosRoutes);
 router.use('/dashboard', dashboardRoutes);
 router.use('/usuarios', usuariosRoutes);
 router.use('/notificaciones', notificacionesRoutes);
+router.use('/agenda', agendaRouter);
 router.use('/disponibilidad', disponibilidadRouter);
 router.use('/agenda-bloqueos', agendaBloqueosRouter);
 router.get('/medicos', verifyJWT, listarMedicos);

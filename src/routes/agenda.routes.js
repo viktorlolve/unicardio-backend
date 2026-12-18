@@ -9,8 +9,13 @@ import {
   obtenerDisponibilidad,
   regenerarDisponibilidad,
 } from '../controllers/agenda.controller.js';
+import { hoy as agendaHoy } from '../controllers/citas.controller.js';
 
 const rolesAgenda = checkRol('medico', 'staff');
+
+export const agendaRouter = Router();
+agendaRouter.use(verifyJWT, rolesAgenda);
+agendaRouter.get('/hoy', agendaHoy);
 
 export const disponibilidadRouter = Router();
 disponibilidadRouter.use(verifyJWT, rolesAgenda);

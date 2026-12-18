@@ -52,7 +52,18 @@ export const login = asyncHandler(async (req, res) => {
   const identificador = body.identificador || body.email;
   const usuario = await repo.auth.buscarUsuarioPorIdentificador(identificador);
 
-  if (!usuario || !usuario.password_hash) {
+  if (!usuario) {
+    throw new ErrorApp(401, 'Correo/cédula o contraseña incorrectos.');
+  }
+
+  if (usuario.cuenta_activada === false) {
+    throw new ErrorApp(
+      403,
+      'Esta cuenta aún no fue activada. Active su cuenta con su cédula y una contraseña nueva.'
+    );
+  }
+
+  if (!usuario.password_hash) {
     throw new ErrorApp(401, 'Correo/cédula o contraseña incorrectos.');
   }
 
@@ -80,11 +91,71 @@ export const me = asyncHandler(async (req, res) => {
   res.json({ datos: datosUsuario(req.usuario) });
 });
 
+const activarCuentaSchema = z.object({
+  cedula: z
+    .string()
+    .trim()
+    .transform(normalizarCedula)
+    .refine(cedulaValida, 'Cédula inválida. Use el formato V12345678 o E12345678.'),
+  password: z.string().min(8, 'La contraseña debe tener al menos 8 caracteres.'),
+  email: z.string().trim().email('Correo electrónico inválido.').optional().or(z.literal('')),
+});
+
+export const activarCuenta = asyncHandler(async (req, res) => {
+  const body = activarCuentaSchema.parse(req.body);
+  const email = body.email?.toLowerCase() || null;
+
+  const usuario = await repo.auth.buscarUsuarioPorCedulaSinActivar(body.cedula);
+  if (!usuario) {
+    const existente = await repo.auth.buscarUsuarioPorCedula(body.cedula);
+    if (existente) {
+      throw new ErrorApp(
+        409,
+        'Esta cuenta ya fue activada. Puede iniciar sesión con su cédula y contraseña.'
+      );
+    }
+    throw new ErrorApp(
+      404,
+      'No se encontró una ficha pendiente de activación con esa cédula. Verifique el número o regístrese primero.'
+    );
+  }
+
+  if (
+    email &&
+    (usuario.email || '').toLowerCase() !== email &&
+    (await repo.auth.existeEmail(email))
+  ) {
+    throw new ErrorApp(409, 'Ya existe un usuario con ese correo.');
+  }
+
+  const activado = await repo.auth.activarCuenta(usuario.id, {
+    password_hash: await bcrypt.hash(body.password, 10),
+    email,
+  });
+  if (!activado) {
+    throw new ErrorApp(409, 'Esta cuenta ya fue activada. Puede iniciar sesión.');
+  }
+
+  res.json({
+    datos: {
+      mensaje: 'Cuenta activada correctamente. Ya puede iniciar sesión con su cédula y contraseña.',
+      usuario: datosUsuario(activado),
+    },
+  });
+});
+
 export const registroPaciente = asyncHandler(async (req, res) => {
   const body = registroPacienteSchema.parse(req.body);
   const email = body.email.toLowerCase();
 
-  if (await repo.auth.existeCedula(body.cedula)) {
+  const usuarioExistente = await repo.auth.buscarUsuarioPorCedula(body.cedula);
+  if (usuarioExistente) {
+    if (usuarioExistente.cuenta_activada === false) {
+      throw new ErrorApp(
+        409,
+        'Ya tienes una ficha en la unidad. Activa tu cuenta para iniciar sesión.'
+      );
+    }
     throw new ErrorApp(409, 'Ya existe una cuenta con esa cédula. Inicie sesión.');
   }
   if (await repo.auth.existeEmail(email)) {

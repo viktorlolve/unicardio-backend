@@ -48,6 +48,7 @@ export function crearDatosDemo() {
     rol,
     nombre,
     telefono,
+    cuenta_activada: true,
     token_version: 0,
     activo: true,
     es_admin: esAdmin,
@@ -104,27 +105,16 @@ export function crearDatosDemo() {
 
   // ── Disponibilidad y bloques de citas ────────────────────────────────────
   const disponibilidad = [];
-  for (const diaSemana of [1, 2, 3, 4, 5]) {
+  for (const diaSemana of [1, 2, 3, 5]) {
     disponibilidad.push({
       id: randomUUID(),
       medico_id: uid(101),
       sede_id: uid(201),
       dia_semana: diaSemana,
       fecha_especifica: null,
-      hora_inicio: '08:00',
-      hora_fin: '12:00',
-      duracion_slot_minutos: 30,
-      created_at: ahora,
-    });
-    disponibilidad.push({
-      id: randomUUID(),
-      medico_id: uid(101),
-      sede_id: uid(201),
-      dia_semana: diaSemana,
-      fecha_especifica: null,
-      hora_inicio: '14:00',
-      hora_fin: '17:00',
-      duracion_slot_minutos: 30,
+      hora_inicio: '08:30',
+      hora_fin: '13:45',
+      duracion_slot_minutos: 45,
       created_at: ahora,
     });
   }

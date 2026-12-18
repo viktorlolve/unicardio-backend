@@ -178,6 +178,9 @@ export function parametrosDeTipo(tipo) {
       rango_referencia_min: numeroONull(campo.rango_min),
       rango_referencia_max: numeroONull(campo.rango_max),
       tipo_dato: campo.tipo_dato ?? null,
+      opciones: Array.isArray(campo.opciones) ? campo.opciones : [],
+      seccion: campo.seccion ?? null,
+      grupo: campo.grupo ?? null,
     }));
 }
 
@@ -341,6 +344,7 @@ export function datosUsuario(usuario) {
     rol: usuario.rol,
     cargo: cargoDe(usuario),
     telefono: usuario.telefono ?? null,
+    cuenta_activada: usuario.cuenta_activada !== false,
     es_admin: usuario.es_admin === true,
     notificaciones_push_estado: usuario.notificaciones_push_estado ?? 'no_preguntado',
     medico: medicoResumen(medico, usuario),

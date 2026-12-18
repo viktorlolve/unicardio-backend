@@ -21,6 +21,17 @@ import {
 } from '../utils/serializar.js';
 import { cedulaValida, normalizarCedula } from '../utils/cedula.js';
 
+const preRegistroSchema = z.object({
+  nombre: z.string().trim().min(3, 'El nombre es obligatorio.').max(120),
+  cedula: z
+    .string()
+    .trim()
+    .transform(normalizarCedula)
+    .refine(cedulaValida, 'Cédula inválida. Use el formato V12345678 o E12345678.'),
+  telefono: z.string().trim().max(40).optional().or(z.literal('')),
+  email: z.string().trim().email('Correo electrónico inválido.').optional().or(z.literal('')),
+});
+
 const crearSchema = z.object({
   nombre: z.string().trim().min(3, 'El nombre es obligatorio.').max(120),
   email: z.string().trim().email('Correo electrónico inválido.'),
@@ -183,6 +194,52 @@ export const crear = asyncHandler(async (req, res) => {
         email,
         password_temporal: body.password ? null : passwordTemporal,
       },
+    },
+  });
+});
+
+export const preRegistro = asyncHandler(async (req, res) => {
+  const body = preRegistroSchema.parse(req.body);
+  const email = body.email?.toLowerCase() || null;
+
+  if (email && (await repo.auth.existeEmail(email))) {
+    throw new ErrorApp(409, 'Ya existe un usuario con ese correo.');
+  }
+  if (await repo.auth.existeCedula(body.cedula)) {
+    throw new ErrorApp(
+      409,
+      'Ya existe una ficha con esa cédula. Si el paciente no ha activado su cuenta, pídale que lo haga desde /activar-cuenta.'
+    );
+  }
+
+  const usuario = await repo.auth.crearUsuarioPreRegistro({
+    email,
+    cedula: body.cedula,
+    nombre: body.nombre,
+    telefono: body.telefono || null,
+  });
+
+  const paciente = await repo.pacientes.crear({
+    usuarioId: usuario.id,
+    paciente: {
+      medico_tratante_id: null,
+      compartir_con_otros_medicos: false,
+      fecha_nacimiento: null,
+      telefono_contacto: body.telefono || null,
+      creado_por: req.usuario.id,
+    },
+  });
+
+  res.status(201).json({
+    datos: {
+      paciente: pacienteResumen(paciente),
+      usuario: {
+        id: usuario.id,
+        cedula: usuario.cedula,
+        email: usuario.email,
+        cuenta_activada: usuario.cuenta_activada,
+      },
+      mensaje: 'Ficha pre-registrada. El paciente debe activar su cuenta para acceder al portal.',
     },
   });
 });
