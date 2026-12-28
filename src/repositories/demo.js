@@ -491,6 +491,17 @@ export const demoRepo = {
       if (!fila) return porDefecto;
       return fila.valor ?? porDefecto;
     },
+
+    async guardar(clave, valor) {
+      if (!Array.isArray(db.configuracion)) db.configuracion = [];
+      const fila = db.configuracion.find((item) => item.clave === clave);
+      if (fila) {
+        fila.valor = valor;
+      } else {
+        db.configuracion.push({ clave, valor });
+      }
+      return valor;
+    },
   },
 
   disponibilidad: {

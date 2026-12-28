@@ -4,6 +4,7 @@ import { fechaVenezuela, sumarDiasFecha } from '../utils/fechas.js';
 
 export const CLAVE_CUPO_LABORATORIO = 'laboratorio_cupo_maximo_diario';
 export const CUPO_LABORATORIO_DEFECTO = 30;
+export const CUPO_LABORATORIO_MAXIMO = 500;
 
 /** Cupo máximo diario de citas de laboratorio (configuracion.valor es JSONB). */
 export async function obtenerCupoMaximoDiario() {
@@ -14,6 +15,22 @@ export async function obtenerCupoMaximoDiario() {
   const numero = Number(valor);
   if (!Number.isFinite(numero) || numero < 0) return CUPO_LABORATORIO_DEFECTO;
   return Math.floor(numero);
+}
+
+export async function guardarCupoMaximoDiario(cupo) {
+  const numero = Number(cupo);
+  if (
+    !Number.isInteger(numero) ||
+    numero < 0 ||
+    numero > CUPO_LABORATORIO_MAXIMO
+  ) {
+    throw new ErrorApp(
+      400,
+      `El cupo máximo diario debe ser un número entero entre 0 y ${CUPO_LABORATORIO_MAXIMO}.`
+    );
+  }
+  await repo.configuracion.guardar(CLAVE_CUPO_LABORATORIO, numero);
+  return numero;
 }
 
 export function mesActualVenezuela() {

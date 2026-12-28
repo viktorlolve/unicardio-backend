@@ -6,8 +6,11 @@ import { pacienteDe } from '../utils/acceso.js';
 import { citaLaboratorioResumen } from '../utils/serializar.js';
 import { esFechaValida, fechaVenezuela } from '../utils/fechas.js';
 import {
+  CUPO_LABORATORIO_DEFECTO,
+  CUPO_LABORATORIO_MAXIMO,
   buscarProximoDiaConCupo,
   disponibilidadLaboratorioDelMes,
+  guardarCupoMaximoDiario,
   obtenerCupoMaximoDiario,
 } from '../services/laboratorio.js';
 
@@ -24,9 +27,47 @@ const estadoSchema = z.object({
   }),
 });
 
+const configuracionSchema = z.object({
+  cupo_maximo_diario: z.coerce
+    .number()
+    .int('El cupo máximo diario debe ser un número entero.')
+    .min(0, 'El cupo máximo diario no puede ser negativo.')
+    .max(
+      CUPO_LABORATORIO_MAXIMO,
+      `El cupo máximo diario no puede superar ${CUPO_LABORATORIO_MAXIMO}.`
+    ),
+});
+
+async function resumenConfiguracion(cupoMaximo) {
+  const hoy = fechaVenezuela();
+  const conteos = await repo.citasLaboratorio.contarPorFechas(hoy, hoy);
+  const citasHoy = conteos[hoy] ?? 0;
+  return {
+    cupo_maximo_diario: cupoMaximo,
+    cupo_por_defecto: CUPO_LABORATORIO_DEFECTO,
+    cupo_maximo_permitido: CUPO_LABORATORIO_MAXIMO,
+    fecha_hoy: hoy,
+    citas_activas_hoy: citasHoy,
+    cupos_restantes_hoy: Math.max(0, cupoMaximo - citasHoy),
+  };
+}
+
 export const disponibilidad = asyncHandler(async (req, res) => {
   const datos = await disponibilidadLaboratorioDelMes(req.query.mes);
   res.json({ datos });
+});
+
+export const obtenerConfiguracion = asyncHandler(async (req, res) => {
+  const cupoMaximo = await obtenerCupoMaximoDiario();
+  res.json({ datos: await resumenConfiguracion(cupoMaximo) });
+});
+
+export const guardarConfiguracion = asyncHandler(async (req, res) => {
+  const { cupo_maximo_diario: cupoMaximo } = configuracionSchema.parse(
+    req.body ?? {}
+  );
+  const guardado = await guardarCupoMaximoDiario(cupoMaximo);
+  res.json({ datos: await resumenConfiguracion(guardado) });
 });
 
 export const crear = asyncHandler(async (req, res) => {

@@ -1272,6 +1272,16 @@ export const postgresRepo = {
       if (!rows[0]) return porDefecto;
       return rows[0].valor ?? porDefecto;
     },
+
+    async guardar(clave, valor) {
+      await query(
+        `insert into configuracion (clave, valor)
+         values ($1, $2::jsonb)
+         on conflict (clave) do update set valor = excluded.valor`,
+        [clave, JSON.stringify(valor)]
+      );
+      return valor;
+    },
   },
 
   disponibilidad: {

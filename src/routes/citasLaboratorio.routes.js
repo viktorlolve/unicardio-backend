@@ -5,8 +5,10 @@ import {
   actualizarEstado,
   crear,
   disponibilidad,
+  guardarConfiguracion,
   listarPorFecha,
   mias,
+  obtenerConfiguracion,
 } from '../controllers/citasLaboratorio.controller.js';
 
 const router = Router();
@@ -18,6 +20,8 @@ router.use(verifyJWT);
 
 router.post('/', checkRol('paciente'), crear);
 router.get('/mias', checkRol('paciente'), mias);
+router.get('/configuracion', checkRol('medico', 'staff'), obtenerConfiguracion);
+router.put('/configuracion', checkRol('medico', 'staff'), guardarConfiguracion);
 router.get('/', checkRol('medico', 'staff'), listarPorFecha);
 router.patch('/:id/estado', checkRol('staff'), actualizarEstado);
 
