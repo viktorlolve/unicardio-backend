@@ -21,6 +21,9 @@ const usuarioBasico = (usuarioId) => {
     nombre: u.nombre,
     telefono: u.telefono ?? null,
     rol: u.rol,
+    tratamiento_honorifico: u.tratamiento_honorifico ?? null,
+    genero: u.genero ?? null,
+    direccion: u.direccion ?? null,
   };
 };
 
@@ -37,6 +40,9 @@ const enrichPaciente = (paciente) => {
   return {
     ...paciente,
     fecha_nacimiento: fechaDiaSQL(paciente.fecha_nacimiento),
+    sector_ocupacional: paciente.sector_ocupacional ?? null,
+    alergias: Array.isArray(paciente.alergias) ? [...paciente.alergias] : [],
+    cirugias: Array.isArray(paciente.cirugias) ? [...paciente.cirugias] : [],
     usuario: usuarioBasico(paciente.user_id),
     medico_tratante: enrichMedico(medico),
   };
@@ -396,6 +402,9 @@ export const demoRepo = {
           rol: 'paciente',
           nombre: usuario.nombre,
           telefono: usuario.telefono ?? null,
+          tratamiento_honorifico: usuario.tratamiento_honorifico ?? null,
+          genero: usuario.genero ?? null,
+          direccion: usuario.direccion ?? null,
           token_version: 0,
           activo: true,
           cuenta_activada: true,
@@ -417,6 +426,9 @@ export const demoRepo = {
         telefono_contacto:
           paciente.telefono_contacto ?? usuario.telefono ?? null,
         creado_por: paciente.creado_por ?? null,
+        sector_ocupacional: paciente.sector_ocupacional ?? null,
+        alergias: Array.isArray(paciente.alergias) ? [...paciente.alergias] : [],
+        cirugias: Array.isArray(paciente.cirugias) ? [...paciente.cirugias] : [],
         created_at: ahora,
         updated_at: ahora,
         eliminado_en: null,
@@ -731,6 +743,25 @@ export const demoRepo = {
       cita.estado = estado;
       cita.updated_at = ahoraISO();
       return enrichCitaLaboratorio(cita);
+    },
+
+    async reagendarConCupo(id, fecha, cupo) {
+      const cita = (db.citas_laboratorio ?? []).find(
+        (c) => c.id === id && activo(c)
+      );
+      if (!cita) return { reagendada: false };
+      const nuevaFecha = fechaDiaSQL(fecha);
+      const ocupadas = (db.citas_laboratorio ?? []).filter(
+        (c) =>
+          activo(c) &&
+          c.id !== cita.id &&
+          c.estado !== 'cancelada' &&
+          fechaDiaSQL(c.fecha) === nuevaFecha
+      ).length;
+      if (ocupadas >= cupo) return { reagendada: false };
+      cita.fecha = nuevaFecha;
+      cita.updated_at = ahoraISO();
+      return { reagendada: true };
     },
   },
 

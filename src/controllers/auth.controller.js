@@ -45,6 +45,56 @@ const registroPacienteSchema = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de nacimiento inválida.')
     .optional()
     .or(z.literal('')),
+  // --- Campos nuevos de registro de paciente ---
+  tratamiento_honorifico: z
+    .string()
+    .trim()
+    .max(30)
+    .optional()
+    .or(z.literal('')),
+  genero: z
+    .enum(['Hombre', 'Mujer', 'Prefiero no decirlo'])
+    .optional()
+    .nullable(),
+  direccion: z
+    .string()
+    .trim()
+    .max(200)
+    .optional()
+    .or(z.literal('')),
+  sector_ocupacional: z
+    .string()
+    .trim()
+    .max(120)
+    .optional()
+    .or(z.literal('')),
+  alergias: z
+    .array(
+      z.object({
+        id: z.number().optional(),
+        a_que: z.string().trim().max(60).optional().or(z.literal('')),
+        a_que_otro: z.string().trim().max(60).optional().or(z.literal('')),
+        que_le_pasa: z.string().trim().max(60).optional().or(z.literal('')),
+        que_le_pasa_otro: z.string().trim().max(60).optional().or(z.literal('')),
+        gravedad: z
+          .enum(['leve', 'moderada', 'grave'])
+          .optional()
+          .or(z.literal('')),
+      })
+    )
+    .optional()
+    .default([]),
+  cirugias: z
+    .array(
+      z.object({
+        id: z.number().optional(),
+        operacion: z.string().trim().max(120).optional().or(z.literal('')),
+        cuando: z.string().trim().max(40).optional().or(z.literal('')),
+        notas: z.string().trim().max(300).optional().or(z.literal('')),
+      })
+    )
+    .optional()
+    .default([]),
 });
 
 export const login = asyncHandler(async (req, res) => {
@@ -169,6 +219,10 @@ export const registroPaciente = asyncHandler(async (req, res) => {
       password_hash: await bcrypt.hash(body.password, 10),
       nombre: body.nombre,
       telefono: body.telefono || null,
+      // Campos nuevos de identificación del usuario
+      tratamiento_honorifico: body.tratamiento_honorifico || null,
+      genero: body.genero || null,
+      direccion: body.direccion || null,
     },
     paciente: {
       medico_tratante_id: null,
@@ -176,6 +230,10 @@ export const registroPaciente = asyncHandler(async (req, res) => {
       fecha_nacimiento: body.fecha_nacimiento || null,
       telefono_contacto: body.telefono || null,
       creado_por: null,
+      // Campos nuevos de ficha clínica del paciente
+      sector_ocupacional: body.sector_ocupacional || null,
+      alergias: body.alergias ?? [],
+      cirugias: body.cirugias ?? [],
     },
   });
 

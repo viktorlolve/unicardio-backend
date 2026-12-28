@@ -46,6 +46,10 @@ const mapUsuario = (row, incluirPassword = false) => {
     notificaciones_push_estado:
       row.notificaciones_push_estado ?? 'no_preguntado',
     created_at: iso(row.created_at),
+    // Campos nuevos de registro de paciente
+    tratamiento_honorifico: row.tratamiento_honorifico ?? null,
+    genero: row.genero ?? null,
+    direccion: row.direccion ?? null,
   };
   if (incluirPassword) usuario.password_hash = row.password_hash;
   return usuario;
@@ -62,7 +66,8 @@ async function adjuntarPerfiles(usuario) {
     query(
       `select id, user_id, medico_tratante_id, compartir_con_otros_medicos,
               to_char(fecha_nacimiento, 'YYYY-MM-DD') as fecha_nacimiento,
-              telefono_contacto, creado_por, created_at, updated_at, eliminado_en
+              telefono_contacto, creado_por, created_at, updated_at, eliminado_en,
+              sector_ocupacional, alergias, cirugias
          from pacientes
         where user_id = $1 and eliminado_en is null limit 1`,
       [usuario.id]
@@ -85,6 +90,9 @@ async function adjuntarPerfiles(usuario) {
         created_at: iso(pacientes.rows[0].created_at),
         updated_at: iso(pacientes.rows[0].updated_at),
         eliminado_en: iso(pacientes.rows[0].eliminado_en),
+        sector_ocupacional: pacientes.rows[0].sector_ocupacional ?? null,
+        alergias: normalizarJson(pacientes.rows[0].alergias, []),
+        cirugias: normalizarJson(pacientes.rows[0].cirugias, []),
       }
     : null;
   return { ...usuario, medico, paciente };
@@ -130,6 +138,9 @@ function mapPaciente(row) {
     created_at: iso(row.created_at),
     updated_at: iso(row.updated_at),
     eliminado_en: iso(row.eliminado_en),
+    sector_ocupacional: row.sector_ocupacional ?? null,
+    alergias: normalizarJson(row.alergias, []),
+    cirugias: normalizarJson(row.cirugias, []),
     usuario: {
       id: row.user_id,
       email: row.u_email,
@@ -137,6 +148,9 @@ function mapPaciente(row) {
       nombre: row.u_nombre,
       telefono: row.u_telefono ?? null,
       rol: row.u_rol,
+      tratamiento_honorifico: row.u_tratamiento_honorifico ?? null,
+      genero: row.u_genero ?? null,
+      direccion: row.u_direccion ?? null,
     },
     medico_tratante: row.m_id
       ? {
@@ -162,8 +176,12 @@ const SQL_PACIENTE = `
          to_char(p.fecha_nacimiento, 'YYYY-MM-DD') as fecha_nacimiento,
          p.telefono_contacto, p.creado_por, p.created_at, p.updated_at,
          p.eliminado_en,
+         p.sector_ocupacional, p.alergias, p.cirugias,
          u.email as u_email, u.cedula as u_cedula, u.nombre as u_nombre,
          u.telefono as u_telefono, u.rol as u_rol,
+         u.tratamiento_honorifico as u_tratamiento_honorifico,
+         u.genero as u_genero,
+         u.direccion as u_direccion,
          m.id as m_id, m.user_id as m_user_id, m.especialidad as m_especialidad,
          m.cedula_profesional as m_cedula_profesional, m.created_at as m_created_at,
          mu.email as m_email, mu.nombre as m_nombre, mu.telefono as m_telefono,
@@ -1144,8 +1162,9 @@ export const postgresRepo = {
           const nuevoUsuario = await client.query(
             `insert into usuarios
                (email, cedula, password_hash, rol, nombre, telefono,
+                tratamiento_honorifico, genero, direccion,
                 cuenta_activada, activo)
-             values ($1, $2, $3, 'paciente', $4, $5, true, true)
+             values ($1, $2, $3, 'paciente', $4, $5, $6, $7, $8, true, true)
              returning id`,
             [
               usuario.email,
@@ -1153,6 +1172,9 @@ export const postgresRepo = {
               usuario.password_hash,
               usuario.nombre,
               usuario.telefono ?? null,
+              usuario.tratamiento_honorifico ?? null,
+              usuario.genero ?? null,
+              usuario.direccion ?? null,
             ]
           );
           nuevoUsuarioId = nuevoUsuario.rows[0].id;
@@ -1160,8 +1182,9 @@ export const postgresRepo = {
         const nuevoPaciente = await client.query(
           `insert into pacientes
              (user_id, medico_tratante_id, compartir_con_otros_medicos,
-              fecha_nacimiento, telefono_contacto, creado_por)
-           values ($1, $2, $3, $4, $5, $6)
+              fecha_nacimiento, telefono_contacto, creado_por,
+              sector_ocupacional, alergias, cirugias)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
            returning id`,
           [
             nuevoUsuarioId,
@@ -1172,6 +1195,9 @@ export const postgresRepo = {
               : null,
             paciente.telefono_contacto ?? usuario?.telefono ?? null,
             paciente.creado_por ?? null,
+            paciente.sector_ocupacional ?? null,
+            JSON.stringify(paciente.alergias ?? []),
+            JSON.stringify(paciente.cirugias ?? []),
           ]
         );
         return nuevoPaciente.rows[0].id;
@@ -1552,6 +1578,38 @@ export const postgresRepo = {
       );
       if (!rows[0]) return null;
       return buscarCitaLaboratorioPorId(id);
+    },
+
+    async reagendarConCupo(id, fecha, cupo) {
+      if (!esUUID(id)) return { reagendada: false };
+      return withTransaction(async (client) => {
+        // Serializa los cambios por día para evitar sobrecupo por concurrencia.
+        await client.query('select pg_advisory_xact_lock(hashtext($1))', [
+          `citas_laboratorio:${fecha}`,
+        ]);
+        const { rows: conteo } = await client.query(
+          `select count(*)::int as total
+             from citas_laboratorio
+            where fecha = $1::date
+              and id <> $2
+              and eliminado_en is null
+              and estado <> 'cancelada'`,
+          [fecha, id]
+        );
+        if ((conteo[0]?.total ?? 0) >= cupo) {
+          return { reagendada: false };
+        }
+        const { rows } = await client.query(
+          `update citas_laboratorio
+              set fecha = $2::date, updated_at = now()
+            where id = $1
+              and eliminado_en is null
+              and estado = 'confirmada'
+            returning id`,
+          [id, fecha]
+        );
+        return { reagendada: Boolean(rows[0]) };
+      });
     },
   },
 

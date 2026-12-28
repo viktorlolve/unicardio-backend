@@ -47,6 +47,9 @@ export function pacienteBasico(paciente, usuario = paciente?.usuario ?? null) {
     user_id: paciente.user_id,
     nombre: usuario?.nombre ?? paciente.nombre ?? 'Paciente',
     email: usuario?.email ?? paciente.email ?? null,
+    sector_ocupacional: paciente.sector_ocupacional ?? null,
+    alergias: Array.isArray(paciente.alergias) ? [...paciente.alergias] : [],
+    cirugias: Array.isArray(paciente.cirugias) ? [...paciente.cirugias] : [],
   };
 }
 
@@ -98,6 +101,10 @@ export function pacienteResumen(
     email: usuario?.email ?? paciente.email ?? null,
     cedula: usuario?.cedula ?? paciente.cedula ?? null,
     edad: calcularEdad(paciente.fecha_nacimiento),
+    // Campos nuevos de identificación del usuario
+    tratamiento_honorifico: usuario?.tratamiento_honorifico ?? null,
+    genero: usuario?.genero ?? null,
+    direccion: usuario?.direccion ?? null,
     medico_tratante: medicoTratante
       ? {
           id: medicoTratante.id,
@@ -347,6 +354,10 @@ export function datosUsuario(usuario) {
     cuenta_activada: usuario.cuenta_activada !== false,
     es_admin: usuario.es_admin === true,
     notificaciones_push_estado: usuario.notificaciones_push_estado ?? 'no_preguntado',
+    // Campos nuevos de registro de paciente
+    tratamiento_honorifico: usuario.tratamiento_honorifico ?? null,
+    genero: usuario.genero ?? null,
+    direccion: usuario.direccion ?? null,
     medico: medicoResumen(medico, usuario),
     paciente: pacienteBasico(paciente, usuario),
   };

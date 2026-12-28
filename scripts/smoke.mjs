@@ -138,9 +138,10 @@ const main = async () => {
     day: '2-digit',
   }).format(new Date());
   const [anioHoy, mesHoy, diaHoy] = hoyCaracas.split('-').map(Number);
-  const fechaObjetivo = new Date(Date.UTC(anioHoy, mesHoy - 1, diaHoy + 15))
-    .toISOString()
-    .slice(0, 10);
+  const fechaBase = new Date(Date.UTC(anioHoy, mesHoy - 1, diaHoy + 15));
+  // El laboratorio no atiende los domingos por defecto: mover al lunes si cae domingo.
+  while (fechaBase.getUTCDay() === 0) fechaBase.setUTCDate(fechaBase.getUTCDate() + 1);
+  const fechaObjetivo = fechaBase.toISOString().slice(0, 10);
   const mesObjetivo = fechaObjetivo.slice(0, 7);
 
   const dispPublica = await pedir(
