@@ -2,6 +2,8 @@
  * Smoke test de la API demo.
  * Uso: node scripts/smoke.mjs  (con el backend corriendo en :4000)
  */
+import fs from 'node:fs';
+
 const BASE = process.env.API_URL || 'http://localhost:4000/api';
 
 let fallos = 0;
@@ -34,6 +36,22 @@ async function pedirBinario(ruta, { token } = {}) {
     bytes: buf.length,
     magic: buf.subarray(0, 5).toString('latin1'),
   };
+}
+
+async function enviarPdf(
+  ruta,
+  { token, buffer, contentType = buffer ? 'application/pdf' : null } = {}
+) {
+  const res = await fetch(`${BASE}${ruta}`, {
+    method: 'POST',
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(contentType ? { 'Content-Type': contentType } : {}),
+    },
+    body: buffer,
+  });
+  const json = await res.json().catch(() => ({}));
+  return { status: res.status, json };
 }
 
 const login = async (email, password) => {
@@ -486,21 +504,18 @@ const main = async () => {
     ultimoVacio
   );
 
-  // ── Fase 9: composición corporal (tabla dedicada) ───────────────────────
+  // ── Fase 9 / 6.3: composición corporal (tabla dedicada + PDF) ───────────
+  const pdfInforme = fs.readFileSync(
+    new URL('./fixtures/informe-bascula.pdf', import.meta.url)
+  );
   const ccPaciente = await pedir('/composicion-corporal', { token: paciente.token });
   const listaPaciente = ccPaciente.json.datos ?? [];
   ok(
-    'composición corporal: paciente ve sus mediciones',
+    'composición corporal: paciente solo recibe su medición más reciente',
     ccPaciente.status === 200 &&
-      listaPaciente.length >= 3 &&
-      listaPaciente.every(
-        (m) => typeof m.fecha === 'string' && Array.isArray(m.fuera_de_rango)
-      )
-  );
-  ok(
-    'composición corporal: orden descendente por fecha',
-    listaPaciente.length > 1 &&
-      new Date(listaPaciente[0].fecha) > new Date(listaPaciente[listaPaciente.length - 1].fecha)
+      listaPaciente.length === 1 &&
+      typeof listaPaciente[0]?.fecha === 'string' &&
+      Array.isArray(listaPaciente[0]?.fuera_de_rango)
   );
   ok(
     'composición corporal: valores, complexión y estado clínico de la última toma',
@@ -538,9 +553,17 @@ const main = async () => {
   const ccMedico = await pedir(`/composicion-corporal?paciente_id=${maria.id}`, {
     token: medico.token,
   });
+  const listaMedico = ccMedico.json.datos ?? [];
   ok(
-    'composición corporal: médico lista por paciente_id',
-    ccMedico.status === 200 && (ccMedico.json.datos ?? []).length >= 3
+    'composición corporal: médico lista el historial completo por paciente_id',
+    ccMedico.status === 200 &&
+      listaMedico.length >= 3 &&
+      new Date(listaMedico[0].fecha) >
+        new Date(listaMedico[listaMedico.length - 1].fecha)
+  );
+  ok(
+    'composición corporal: la medición del paciente es la más reciente del historial',
+    listaPaciente.length === 1 && listaPaciente[0]?.id === listaMedico[0]?.id
   );
   const ccJoseVacio = await pedir(`/composicion-corporal?paciente_id=${jose.id}`, {
     token: medico.token,
@@ -771,11 +794,19 @@ const main = async () => {
     { token: paciente.token }
   );
   ok(
-    'composición corporal: paciente descarga su PDF',
+    'composición corporal: paciente descarga el PDF de su última medición',
     pdfPaciente.status === 200 &&
       pdfPaciente.contentType.includes('application/pdf') &&
       pdfPaciente.magic === '%PDF-' &&
       pdfPaciente.bytes > 2000
+  );
+  const pdfAnteriorPaciente = await pedirBinario(
+    `/composicion-corporal/${listaMedico[1].id}/pdf`,
+    { token: paciente.token }
+  );
+  ok(
+    'composición corporal: paciente no descarga PDF de una medición anterior (403)',
+    pdfAnteriorPaciente.status === 403
   );
   const pdfAjeno = await pedirBinario(`/composicion-corporal/${creada.id}/pdf`, {
     token: paciente.token,
@@ -858,6 +889,223 @@ const main = async () => {
   ok(
     'composición corporal: José vuelve a estado vacío tras eliminar',
     ccDeleteJose.status === 200 && (ccJoseVacioFinal.json.datos ?? []).length === 0
+  );
+
+  // ── Importación real del informe PDF de la báscula ──────────────────────
+  const rutaImportarJose = `/composicion-corporal/importar-pdf?paciente_id=${jose.id}`;
+  const importJose = await enviarPdf(rutaImportarJose, {
+    token: medico.token,
+    buffer: pdfInforme,
+  });
+  const importada = importJose.json.datos;
+  ok(
+    'importación PDF: médico importa el informe y guarda la fecha impresa',
+    importJose.status === 201 &&
+      Boolean(importada?.id) &&
+      String(importada.fecha ?? '').slice(0, 10) === '2026-10-13' &&
+      importada.origen === 'importacion_pdf' &&
+      importada.registrado_por === medico.usuario.id &&
+      importada.registrado_por_nombre === 'Dr. Enrique Bujanda'
+  );
+  ok(
+    'importación PDF: extrae datos generales, antropometría y composición',
+    importada?.edad_anios === 69 &&
+      importada?.genero === 'Hombre' &&
+      importada?.altura_cm === 166 &&
+      importada?.puntuacion_condicion_fisica === 89.6 &&
+      importada?.peso_kg === 65.95 &&
+      importada?.imc === 23.9 &&
+      importada?.grasa_corporal_pct === 20.6 &&
+      importada?.masa_grasa_kg === 13.59 &&
+      importada?.grasa_visceral_indice === 6 &&
+      importada?.grasa_subcutanea_pct === 18.3 &&
+      importada?.masa_grasa_subcutanea_kg === 12.07 &&
+      importada?.masa_libre_grasa_kg === 52.3 &&
+      importada?.masa_magra_blanda_kg === 49.7 &&
+      importada?.masa_muscular_kg === null &&
+      importada?.masa_muscular_esqueletica_kg === 33.8 &&
+      importada?.masa_muscular_esqueletica_pct === 51.2 &&
+      importada?.indice_masa_muscular_pct === 75.4 &&
+      importada?.smi === 7.1 &&
+      importada?.masa_osea_kg === 2.62 &&
+      importada?.proporcion_hueso_pct === 4 &&
+      importada?.agua_corporal_total_pct === 57.3 &&
+      importada?.agua_corporal_l === 37.8 &&
+      importada?.proteinas_pct === 18.2 &&
+      importada?.proteina_kg === 12 &&
+      importada?.metabolismo_basal_kcal === 1501 &&
+      importada?.edad_metabolica_anios === 67 &&
+      importada?.complexion === null &&
+      importada?.frecuencia_cardiaca_reposo_lpm === null &&
+      importada?.relacion_cintura_cadera === 0.87
+  );
+  ok(
+    'importación PDF: extrae control de peso, clasificación, recomendaciones y equilibrio',
+    importada?.peso_deseado_kg === 61.61 &&
+      importada?.control_peso_kg === -4.34 &&
+      importada?.control_grasa_kg === -4.34 &&
+      importada?.control_muscular_kg === 0 &&
+      importada?.clasificacion_corporal === 'Normal' &&
+      String(importada?.recomendaciones ?? '').startsWith('¡Estándar de oro!') &&
+      String(importada?.recomendaciones ?? '').includes(
+        'Usted es un ejemplo del estado actual.'
+      ) &&
+      importada?.equilibrio_superior === 'Ligeramente desequilibrado' &&
+      importada?.equilibrio_inferior === 'Ligeramente desequilibrado' &&
+      importada?.equilibrio_superior_inferior === 'Ligeramente desequilibrado'
+  );
+  ok(
+    'importación PDF: extrae valores segmentarios de equilibrio, análisis, proporción y grasa',
+    importada?.brazo_izquierdo_masa_magra_blanda_kg === 2.54 &&
+      importada?.brazo_izquierdo_masa_magra_blanda_pct === 87.4 &&
+      importada?.brazo_derecho_masa_magra_blanda_kg === 2.59 &&
+      importada?.tronco_masa_magra_blanda_kg === 21.55 &&
+      importada?.pierna_izquierda_masa_magra_blanda_kg === 7.18 &&
+      importada?.pierna_derecha_masa_magra_blanda_kg === 7.27 &&
+      importada?.pierna_derecha_masa_magra_blanda_pct === 88.3 &&
+      importada?.brazo_izquierdo_masa_magra_kg === 0.9 &&
+      importada?.brazo_derecho_masa_magra_pct === 162.1 &&
+      importada?.tronco_masa_magra_pct === 191.3 &&
+      importada?.pierna_izquierda_masa_magra_kg === 2.07 &&
+      importada?.pierna_derecha_masa_magra_pct === 132.2 &&
+      importada?.brazo_izquierdo_proporcion_muscular_pct === 3.8 &&
+      importada?.tronco_proporcion_muscular_pct === 32.7 &&
+      importada?.pierna_derecha_proporcion_muscular_pct === 11 &&
+      importada?.brazo_izquierdo_grasa_segmentaria_pct === 1.4 &&
+      importada?.tronco_grasa_segmentaria_pct === 11.2 &&
+      importada?.pierna_izquierda_grasa_segmentaria_pct === 3.1
+  );
+  ok(
+    'importación PDF: guarda rangos, estados, valoraciones y segmentos de la escala',
+    importada?.evaluaciones_escala?.rangos?.imc?.min === 18.5 &&
+      importada?.evaluaciones_escala?.rangos?.imc?.max === 25 &&
+      importada?.evaluaciones_escala?.rangos?.grasa_corporal_pct?.texto === '6~25' &&
+      importada?.evaluaciones_escala?.rangos?.relacion_cintura_cadera?.texto === '<=0.9' &&
+      importada?.evaluaciones_escala?.rangos?.metabolismo_basal_kcal?.max === 1702.2 &&
+      importada?.evaluaciones_escala?.estados?.imc === 'normal' &&
+      importada?.evaluaciones_escala?.estados?.grasa_corporal_pct === 'obesidad media' &&
+      importada?.evaluaciones_escala?.estados?.peso_kg === 'normal' &&
+      importada?.evaluaciones_escala?.estados?.masa_grasa_kg === 'normal' &&
+      importada?.evaluaciones_escala?.estados?.masa_muscular_esqueletica_kg === 'alto' &&
+      importada?.evaluaciones_escala?.estados?.proteina_kg === 'por encima' &&
+      importada?.evaluaciones_escala?.estados?.masa_osea_kg === 'por debajo' &&
+      importada?.evaluaciones_escala?.evaluacion_nutricional?.agua_corporal === 'normal' &&
+      importada?.evaluaciones_escala?.evaluacion_nutricional?.proteina === 'normal' &&
+      importada?.evaluaciones_escala?.evaluacion_nutricional?.masa_grasa === 'normal' &&
+      importada?.evaluaciones_escala?.evaluacion_nutricional?.masa_osea === 'deficiente' &&
+      importada?.evaluaciones_escala?.fuerza_corporal?.superior === 'normal' &&
+      importada?.evaluaciones_escala?.fuerza_corporal?.inferior === 'insuficiente' &&
+      importada?.evaluaciones_escala?.fuerza_corporal?.musculo === 'normal' &&
+      importada?.evaluaciones_escala?.segmentos?.equilibrio?.pierna_derecha ===
+        'Por debajo' &&
+      importada?.evaluaciones_escala?.segmentos?.analisis?.brazo_izquierdo === 'Alto' &&
+      importada?.evaluaciones_escala?.segmentos?.proporcion_muscular?.tronco ===
+        'Cumplida' &&
+      importada?.evaluaciones_escala?.segmentos?.grasa?.tronco === 'Alto'
+  );
+
+  const importPaciente = await enviarPdf(rutaImportarJose, {
+    token: paciente.token,
+    buffer: pdfInforme,
+  });
+  ok('importación PDF: paciente no puede importar (403)', importPaciente.status === 403);
+  const importSinPaciente = await enviarPdf('/composicion-corporal/importar-pdf', {
+    token: medico.token,
+    buffer: pdfInforme,
+  });
+  ok(
+    'importación PDF: exige paciente_id válido (400)',
+    importSinPaciente.status === 400
+  );
+  const importNoPdf = await enviarPdf(rutaImportarJose, {
+    token: medico.token,
+    buffer: Buffer.from('esto no es un pdf'),
+  });
+  ok(
+    'importación PDF: rechaza archivos que no son PDF (400)',
+    importNoPdf.status === 400 && /PDF/i.test(importNoPdf.json.error || '')
+  );
+  const importPdfFalso = await enviarPdf(rutaImportarJose, {
+    token: medico.token,
+    buffer: Buffer.from('%PDF-1.4\n% documento sin informe\n'),
+  });
+  ok(
+    'importación PDF: rechaza un PDF que no contiene el informe de la báscula (422)',
+    importPdfFalso.status === 422
+  );
+  const importPdfGrande = await enviarPdf(rutaImportarJose, {
+    token: medico.token,
+    buffer: Buffer.alloc(10 * 1024 * 1024 + 1, 0x20),
+  });
+  ok(
+    'importación PDF: rechaza archivos de más de 10 MB (413)',
+    importPdfGrande.status === 413 && /10 MB/.test(importPdfGrande.json.error || '')
+  );
+
+  const rutaImportarMaria = `/composicion-corporal/importar-pdf?paciente_id=${maria.id}`;
+  const importMaria = await enviarPdf(rutaImportarMaria, {
+    token: staff.token,
+    buffer: pdfInforme,
+  });
+  const importadaMaria = importMaria.json.datos;
+  ok(
+    'importación PDF: bioanalista importa y queda registrado como autor',
+    importMaria.status === 201 &&
+      Boolean(importadaMaria?.id) &&
+      String(importadaMaria.fecha ?? '').slice(0, 10) === '2026-10-13' &&
+      importadaMaria.origen === 'importacion_pdf' &&
+      importadaMaria.registrado_por === staff.usuario.id
+  );
+  const notifsImport = await pedir('/notificaciones', { token: paciente.token });
+  ok(
+    'importación PDF: notifica al paciente al crear la medición',
+    notifsImport.status === 200 &&
+      (notifsImport.json.datos ?? []).some(
+        (n) =>
+          n.tipo === 'nueva_medicion_corporal' &&
+          n.data?.medicion_id === importadaMaria?.id &&
+          n.data?.ruta === '/paciente/composicion-corporal'
+      )
+  );
+  const ccPacienteTrasImport = await pedir('/composicion-corporal', {
+    token: paciente.token,
+  });
+  const listaPacienteTrasImport = ccPacienteTrasImport.json.datos ?? [];
+  ok(
+    'composición corporal: importar una medición antigua no reemplaza la última del paciente',
+    ccPacienteTrasImport.status === 200 &&
+      listaPacienteTrasImport.length === 1 &&
+      listaPacienteTrasImport[0].id === listaMedico[0].id &&
+      listaPacienteTrasImport[0].id !== importadaMaria?.id
+  );
+  const pdfImportAntiguoPaciente = await pedirBinario(
+    `/composicion-corporal/${importadaMaria.id}/pdf`,
+    { token: paciente.token }
+  );
+  ok(
+    'composición corporal: paciente no descarga PDF de una importación anterior (403)',
+    pdfImportAntiguoPaciente.status === 403
+  );
+
+  const ccDeleteImportJose = await pedir(`/composicion-corporal/${importada.id}`, {
+    method: 'DELETE',
+    token: medico.token,
+  });
+  const ccDeleteImportMaria = await pedir(`/composicion-corporal/${importadaMaria.id}`, {
+    method: 'DELETE',
+    token: staff.token,
+  });
+  const joseFinal = await pedir(`/composicion-corporal?paciente_id=${jose.id}`, {
+    token: medico.token,
+  });
+  const pacienteFinal = await pedir('/composicion-corporal', { token: paciente.token });
+  ok(
+    'importación PDF: limpieza restaura el estado vacío de José y la última medición de María',
+    ccDeleteImportJose.status === 200 &&
+      ccDeleteImportMaria.status === 200 &&
+      (joseFinal.json.datos ?? []).length === 0 &&
+      (pacienteFinal.json.datos ?? []).length === 1 &&
+      pacienteFinal.json.datos[0].id === listaMedico[0].id
   );
 
   console.log(fallos === 0 ? '\nTodo OK.' : `\n${fallos} prueba(s) fallaron.`);

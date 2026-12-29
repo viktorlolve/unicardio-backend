@@ -70,11 +70,16 @@ src/
 ├── middlewares/            JWT, roles y manejo centralizado de errores
 ├── repositories/           index.js (selección), demo.js, postgres.js
 ├── routes/                 Routers de Express
-├── services/               Supabase Storage (URLs firmadas) y PDF de composición corporal
+├── services/               Supabase Storage (URLs firmadas), PDF de composición corporal e importación OCR del PDF
 ├── utils/                  Acceso, fechas, serialización y errores
 ├── app.js
 └── server.js
+assets/
+└── tessdata/
+    └── spa.traineddata.gz  Entrenamiento español de Tesseract para la importación PDF (offline)
 scripts/
+├── fixtures/
+│   └── informe-bascula.pdf Informe real de la báscula usado por el smoke test
 ├── seed.mjs                Seed de datos de prueba en PostgreSQL real
 └── smoke.mjs               Smoke test E2E contra la API
 ```
@@ -89,13 +94,13 @@ scripts/
 { "error": "Mensaje legible", "detalles": [] }
 ```
 
-Códigos usados: `200`, `201`, `400`, `401`, `403`, `404`, `409`, `500`, `502` y `503`.
+Códigos usados: `200`, `201`, `400`, `401`, `403`, `404`, `409`, `413`, `422`, `500`, `502` y `503`.
 
 ## Roles
 
 - `medico`: cartera propia, expedientes según visibilidad, agenda y configuración de su agenda, tratamientos, documentos, laboratorio y chat. Si además tiene `es_admin`, gestiona usuarios y agendas de otros médicos.
 - `staff`: laboratorio clínico y apoyo administrativo. Ve todos los pacientes, confirma/reagenda citas, carga resultados, configura agendas y genera cupos; no usa el chat clínico.
-- `paciente`: solo su perfil, citas, documentos, tratamientos, resultados, notificaciones, composición corporal y conversación con su médico regente.
+- `paciente`: solo su perfil, citas, documentos, tratamientos, resultados, notificaciones, su última medición de composición corporal (solo lectura y PDF de esa toma) y conversación con su médico regente.
 
 La regla de visibilidad del historial se valida en `src/utils/acceso.js`.
 
@@ -118,16 +123,18 @@ Flujo de carga (solo médico, `POST /api/documentos/url-carga`):
 
 ## Composición corporal
 
-Las mediciones de composición corporal viven en la tabla clínica `mediciones_composicion_corporal` (no en el JSONB `estudios`). Conserva los 15 valores originales y la Fase 6.2 la amplía a 68 columnas clínicas agrupadas en 11 grupos: `generales`, `antropometria`, `grasa`, `musculo`, `hidratacion`, `control_peso`, `clinica`, `equilibrio`, `segmentario`, `proporcion_muscular` y `grasa_segmentaria`. Añade `fecha`, `evaluaciones_escala` (JSONB), `notas`, `origen` (`manual` por defecto, `importacion_pdf` reservado), `registrado_por`, `actualizado_por`, `created_at`, `updated_at` y `eliminado_en`.
+Las mediciones de composición corporal viven en la tabla clínica `mediciones_composicion_corporal` (no en el JSONB `estudios`). Conserva los 15 valores originales y la Fase 6.2 la amplía a 68 columnas clínicas agrupadas en 11 grupos: `generales`, `antropometria`, `grasa`, `musculo`, `hidratacion`, `control_peso`, `clinica`, `equilibrio`, `segmentario`, `proporcion_muscular` y `grasa_segmentaria`. Añade `fecha`, `evaluaciones_escala` (JSONB), `notas`, `origen` (`manual` por defecto o `importacion_pdf` cuando se importa el informe), `registrado_por`, `actualizado_por`, `created_at`, `updated_at` y `eliminado_en`.
 
 - Definiciones canónicas, límites de captura, metadatos de presentación (`decimales`, `familia`, `segmento`, `bloque`) y rangos de referencia en `src/utils/composicionCorporal.js` (el frontend replica la definición en `frontend/src/data/composicionCorporal.js`). Solo IMC (18.5–24.9), grasa visceral (1–9) y agua corporal total (50–65 %) tienen rango fijo y se marcan como `fuera_de_rango`; el resto no genera alertas clínicas.
 - `evaluaciones_escala` guarda los datos cualitativos que informa el equipo: `{ estados: { <clave>: "<estado>" }, rangos: { <clave>: { min, max, texto } }, segmentos: { equilibrio | analisis | proporcion_muscular | grasa: { <segmento>: "<evaluación>" } }, evaluacion_nutricional: { agua_corporal, proteina, masa_grasa, masa_osea }, fuerza_corporal: { superior, inferior, musculo } }`. En la API se muestra como «Escala: rango · estado» en estilo neutro; no cuenta para el mínimo de un valor clínico ni genera `fuera_de_rango`.
 - Endpoints (montados en `/api/composicion-corporal`):
-  - `GET /`: el paciente obtiene solo sus mediciones; médico y staff deben indicar un `paciente_id` visible (el médico sin parámetro se limita a sus pacientes visibles y el staff obtiene todas).
+  - `GET /`: el paciente recibe **solo su medición más reciente** (el repositorio ordena por `fecha desc, created_at desc` y el controlador recorta a una fila); médico y staff reciben el historial completo y deben indicar un `paciente_id` visible (el médico sin parámetro se limita a sus pacientes visibles y el staff obtiene todas).
   - `POST /`, `PATCH /:id`, `DELETE /:id`: solo médico y staff; se exige al menos un valor clínico entre los 68 campos (al crear y tras un `PATCH`, que rechaza con 400 si la medición quedaría sin valores); eliminar es borrado lógico. Al crear se notifica al paciente (`tipo: 'nueva_medicion_corporal'`, `ruta: '/paciente/composicion-corporal'`).
-  - `GET /:id/pdf`: devuelve el informe PDF (paciente dueño o médico/staff con acceso). El PDF lo genera `src/services/pdfComposicionCorporal.js` con PDFKit (encabezado de marca, panel del paciente, tarjetas destacadas, tablas por grupo solo con los valores informados, columna de referencia con rango fijo o «Escala: rango · estado», bloque de valoraciones de la escala, recomendaciones, notas e historial de las últimas 8 tomas).
-- No se almacenan artefactos del CSV/PDF sin significado clínico (ID del usuario, barras numéricas de referencia, casillas de diagnóstico de obesidad ni texto crudo de grasa visceral). La fecha de medición del PDF se guarda en `fecha`.
-- El botón “Importar desde PDF” del frontend es solo un placeholder: no sube ni interpreta archivos.
+  - `POST /importar-pdf?paciente_id=<uuid>`: solo médico y staff; cuerpo binario `application/pdf` u `application/octet-stream` de hasta 10 MB (`express.raw`). Valida visibilidad del paciente, procesa el informe con `src/services/importarComposicionPdf.js`, reutiliza el esquema de creación y guarda la medición con `origen: 'importacion_pdf'`, la fecha impresa del informe en `fecha` y la misma notificación al paciente. Errores: 400 (sin PDF, no PDF o paciente inválido), 403 (paciente), 413 (> 10 MB), 422 (PDF que no corresponde al informe o no se puede leer). El archivo no se almacena.
+  - `GET /:id/pdf`: devuelve el informe PDF. El paciente solo puede descargar su **última** medición (403 si es anterior) y su PDF incluye historial de una sola toma; médico y staff con acceso pueden descargar cualquier medición con el historial completo. El PDF lo genera `src/services/pdfComposicionCorporal.js` con PDFKit (encabezado de marca, panel del paciente, tarjetas destacadas, tablas por grupo solo con los valores informados, columna de referencia con rango fijo o «Escala: rango · estado», bloque de valoraciones de la escala, recomendaciones, notas e historial de las últimas 8 tomas).
+- Importación del informe de la báscula (`src/services/importarComposicionPdf.js`): el PDF de la app “De Fit Profile” es de dos páginas con una imagen RGB por página y sin capa de texto. El servicio extrae las imágenes (`FlateDecode`, `ICCBased`/`DeviceRGB`), crea un worker de Tesseract.js (`OEM.LSTM_ONLY`, `spa`) por importación (serializadas en cola), lee recortes calibrados de encabezado, composición, análisis de grasa, diagnóstico, datos adicionales, bloques segmentarios y recomendaciones, y detecta por color de píxel las casillas marcadas y la celda seleccionada de “Formas del cuerpo”. Ensambla los 68 campos, los rangos y valoraciones en `evaluaciones_escala`, valida los valores con los límites de captura y devuelve la fecha impresa. Requiere `tesseract.js@7` (workspace `backend`) y el archivo local `assets/tessdata/spa.traineddata.gz`; se configura con `langPath` absoluto, `gzip: true`, `cacheMethod: 'none'`, por lo que no usa red ni caché en disco.
+- No se almacenan artefactos del PDF sin significado clínico (ID del usuario, barras numéricas de referencia, casillas de diagnóstico de obesidad ni texto crudo de grasa visceral). La fecha de medición del PDF se guarda en `fecha`; los campos que el informe no imprime quedan `null` (`masa_muscular_kg`, `complexion`, `frecuencia_cardiaca_reposo_lpm`).
+- El botón “Importar desde PDF” del frontend está activo para médico y staff: sube el PDF binario con `apiArchivo` (`Content-Type: application/pdf`), muestra estado de lectura y errores, y al terminar recarga y selecciona la medición importada. El panel del paciente oculta selector de fechas, tendencias e historial; el panel médico conserva historial, tendencias y PDF.
 
 ## Smoke test
 
@@ -137,7 +144,7 @@ Con la API corriendo:
 node scripts/smoke.mjs
 ```
 
-Verifica login de los tres roles, dashboard, pacientes, reserva y confirmación de citas, bloqueo de doble reserva, carga de resultados con detección de valores fuera de rango, documentos, chat, la regla de visibilidad y las fases 6.1/6.2 de composición corporal (listado, CRUD, permisos, rangos, PDF, notificación, borrado lógico, valores extendidos y `evaluaciones_escala`, creación con la escala completa, validación de `altura_cm` y `evaluaciones_escala`, PATCH que conserva evaluaciones y limpia campos, y PATCH que no deja la medición sin valores). En modo demo pasa 72/72.
+Verifica login de los tres roles, dashboard, pacientes, reserva y confirmación de citas, bloqueo de doble reserva, carga de resultados con detección de valores fuera de rango, documentos, chat, la regla de visibilidad y las fases 6.1/6.2/6.3 de composición corporal: CRUD, permisos, rangos, PDF, notificación, borrado lógico, valores extendidos y `evaluaciones_escala`, creación con la escala completa, validación de `altura_cm` y `evaluaciones_escala`, PATCH que conserva evaluaciones y limpia campos, PATCH que no deja la medición sin valores; el paciente solo recibe su última medición y no descarga PDF de tomas anteriores; e importación real del informe con el fixture `scripts/fixtures/informe-bascula.pdf` (fecha `2026-10-13`, `origen`, autor, notificación, datos generales/antropometría/composición, control de peso, clasificación, recomendaciones, equilibrio, segmentos, rangos, estados y valoraciones), rechazos 403/400/413/422 y limpieza final que restaura el estado vacío de José y la última medición de María. En modo demo pasa 88/88 (incluye 15 pruebas de importación PDF y privacidad del paciente).
 
 > El smoke test **modifica los datos demo** (y en PostgreSQL crea registros reales). Reiniciar el backend restaura el seed original en modo demo.
 

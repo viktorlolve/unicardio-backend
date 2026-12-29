@@ -17,6 +17,7 @@ import {
   generarPdfComposicionCorporal,
   nombreArchivoComposicion,
 } from '../services/pdfComposicionCorporal.js';
+import { importarComposicionPdf } from '../services/importarComposicionPdf.js';
 
 const uuid = (mensaje) => z.string().uuid(mensaje);
 
@@ -163,25 +164,20 @@ export const listar = asyncHandler(async (req, res) => {
   }
 
   const mediciones = await repo.composicionCorporal.listar(filtros);
-  res.json({ datos: mediciones.map(medicionComposicionResumen) });
+  // El paciente solo ve su medición más reciente (lista ordenada por fecha desc).
+  const visibles =
+    req.usuario.rol === 'paciente' ? mediciones.slice(0, 1) : mediciones;
+  res.json({ datos: visibles.map(medicionComposicionResumen) });
 });
 
-export const crear = asyncHandler(async (req, res) => {
-  const body = crearSchema.parse(req.body ?? {});
-  const paciente = await repo.pacientes.buscarPorId(body.paciente_id);
-  exigirPacienteVisible(req.usuario, paciente);
-
-  const campos = extraerCampos(body);
-  if (!tieneAlgunDato(campos)) {
-    throw new ErrorApp(400, 'Debe registrar al menos un valor de composición corporal.');
-  }
-
+/** Guarda la medición y notifica al paciente, si tiene cuenta de usuario. */
+async function registrarMedicion({ paciente, campos, fecha, origen, usuarioId }) {
   const medicion = await repo.composicionCorporal.crear({
     ...campos,
     paciente_id: paciente.id,
-    fecha: resolverFecha(body.fecha) ?? fechaVenezuela(),
-    origen: body.origen ?? 'manual',
-    registrado_por: req.usuario.id,
+    fecha,
+    origen,
+    registrado_por: usuarioId,
   });
 
   if (paciente.user_id) {
@@ -196,6 +192,69 @@ export const crear = asyncHandler(async (req, res) => {
       },
     });
   }
+
+  return medicion;
+}
+
+export const crear = asyncHandler(async (req, res) => {
+  const body = crearSchema.parse(req.body ?? {});
+  const paciente = await repo.pacientes.buscarPorId(body.paciente_id);
+  exigirPacienteVisible(req.usuario, paciente);
+
+  const campos = extraerCampos(body);
+  if (!tieneAlgunDato(campos)) {
+    throw new ErrorApp(400, 'Debe registrar al menos un valor de composición corporal.');
+  }
+
+  const medicion = await registrarMedicion({
+    paciente,
+    campos,
+    fecha: resolverFecha(body.fecha) ?? fechaVenezuela(),
+    origen: body.origen ?? 'manual',
+    usuarioId: req.usuario.id,
+  });
+
+  res.status(201).json({ datos: medicionComposicionResumen(medicion) });
+});
+
+/**
+ * Importa el informe PDF de la báscula de bioimpedancia para el paciente
+ * indicado en `?paciente_id=<uuid>`. El cuerpo es el PDF binario.
+ */
+export const importarPdf = asyncHandler(async (req, res) => {
+  const pacienteId = String(req.query.paciente_id ?? '').trim();
+  if (!uuid('Paciente inválido.').safeParse(pacienteId).success) {
+    throw new ErrorApp(400, 'Debe indicar un paciente válido para importar el PDF.');
+  }
+  const paciente = await repo.pacientes.buscarPorId(pacienteId);
+  exigirPacienteVisible(req.usuario, paciente);
+
+  const importado = await importarComposicionPdf(req.body);
+
+  // Se reutiliza el mismo esquema de validación de la captura manual.
+  const body = crearSchema.parse({
+    paciente_id: paciente.id,
+    fecha: importado.fecha,
+    ...importado.datos,
+    evaluaciones_escala: importado.evaluaciones_escala,
+    origen: 'importacion_pdf',
+  });
+
+  const campos = extraerCampos(body);
+  if (!tieneAlgunDato(campos)) {
+    throw new ErrorApp(
+      422,
+      'El PDF no contiene valores de composición corporal que se puedan guardar.'
+    );
+  }
+
+  const medicion = await registrarMedicion({
+    paciente,
+    campos,
+    fecha: resolverFecha(body.fecha),
+    origen: 'importacion_pdf',
+    usuarioId: req.usuario.id,
+  });
 
   res.status(201).json({ datos: medicionComposicionResumen(medicion) });
 });
@@ -253,9 +312,20 @@ export const descargarPdf = asyncHandler(async (req, res) => {
   exigirPacienteVisible(req.usuario, paciente);
 
   const resumen = medicionComposicionResumen(medicion);
-  const historial = (
+  const mediciones = (
     await repo.composicionCorporal.listar({ pacienteId: paciente.id })
   ).map(medicionComposicionResumen);
+  const esPaciente = req.usuario.rol === 'paciente';
+
+  // El paciente solo puede descargar su medición más reciente, y el informe
+  // no debe incluir mediciones anteriores en el historial comparativo.
+  if (esPaciente && mediciones[0]?.id !== resumen.id) {
+    throw new ErrorApp(
+      403,
+      'Solo puede descargar el informe de su medición más reciente.'
+    );
+  }
+  const historial = esPaciente ? [resumen] : mediciones;
 
   const pdf = await generarPdfComposicionCorporal({
     medicion: resumen,
