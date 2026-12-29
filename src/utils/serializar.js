@@ -272,6 +272,7 @@ export function examenResumen(
           id: tipo.id,
           nombre: tipo.nombre,
           categoria: tipo.categoria ?? null,
+          precio: tipo.precio ?? null,
         }
       : null,
     categoria: tipo?.categoria ?? null,
