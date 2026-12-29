@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { db } from '../data/store.js';
 import { ahoraISO, fechaDiaSQL, fechaVenezuela, mismoDiaVenezuela } from '../utils/fechas.js';
 import { normalizarCedula } from '../utils/cedula.js';
+import { CAMPOS_COMPOSICION } from '../utils/composicionCorporal.js';
 
 /**
  * Repositorio en memoria (modo demo). Expone el mismo contrato que el
@@ -117,23 +118,7 @@ const enrichEstudio = (estudio) => {
   };
 };
 
-const CAMPOS_MEDICION_CC = [
-  'peso_kg',
-  'imc',
-  'grasa_corporal_pct',
-  'grasa_visceral_indice',
-  'grasa_subcutanea_pct',
-  'masa_libre_grasa_kg',
-  'masa_muscular_kg',
-  'masa_muscular_esqueletica_pct',
-  'agua_corporal_total_pct',
-  'masa_osea_kg',
-  'proteinas_pct',
-  'metabolismo_basal_kcal',
-  'edad_metabolica_anios',
-  'complexion',
-  'frecuencia_cardiaca_reposo_lpm',
-];
+const CAMPOS_MEDICION_CC = CAMPOS_COMPOSICION.map((campo) => campo.clave);
 
 const enrichMedicionComposicion = (medicion) => {
   if (!medicion) return null;
@@ -143,6 +128,12 @@ const enrichMedicionComposicion = (medicion) => {
   return {
     ...medicion,
     fecha: fechaDiaSQL(medicion.fecha),
+    evaluaciones_escala:
+      medicion.evaluaciones_escala &&
+      typeof medicion.evaluaciones_escala === 'object' &&
+      !Array.isArray(medicion.evaluaciones_escala)
+        ? structuredClone(medicion.evaluaciones_escala)
+        : null,
     registrado_por_nombre: usuario?.nombre ?? null,
   };
 };
@@ -1517,6 +1508,10 @@ export const demoRepo = {
         ...Object.fromEntries(
           CAMPOS_MEDICION_CC.map((clave) => [clave, datos[clave] ?? null])
         ),
+        evaluaciones_escala:
+          datos.evaluaciones_escala === undefined || datos.evaluaciones_escala === null
+            ? null
+            : structuredClone(datos.evaluaciones_escala),
         notas: datos.notas ?? null,
         origen: datos.origen === 'importacion_pdf' ? 'importacion_pdf' : 'manual',
         registrado_por: datos.registrado_por ?? null,
@@ -1536,6 +1531,12 @@ export const demoRepo = {
       if (!medicion) return null;
       for (const clave of CAMPOS_MEDICION_CC) {
         if (campos[clave] !== undefined) medicion[clave] = campos[clave];
+      }
+      if (campos.evaluaciones_escala !== undefined) {
+        medicion.evaluaciones_escala =
+          campos.evaluaciones_escala === null
+            ? null
+            : structuredClone(campos.evaluaciones_escala);
       }
       if (campos.fecha !== undefined) {
         medicion.fecha = fechaDiaSQL(campos.fecha) ?? medicion.fecha;

@@ -1,6 +1,7 @@
 import { query, withTransaction } from '../config/db.js';
 import { ahoraISO, fechaDiaSQL, fechaVenezuela, isoDesdeVenezuela, sumarDiasFecha } from '../utils/fechas.js';
 import { normalizarCedula } from '../utils/cedula.js';
+import { CAMPOS_COMPOSICION } from '../utils/composicionCorporal.js';
 
 /**
  * Repositorio PostgreSQL que mapea el esquema real de `cardiologia-schema.sql`
@@ -798,27 +799,18 @@ function mapNotificacion(row) {
 
 // ────────────────────── Composición corporal ──────────────────────
 
-const CAMPOS_NUMERICOS_CC = [
-  'peso_kg',
-  'imc',
-  'grasa_corporal_pct',
-  'grasa_visceral_indice',
-  'grasa_subcutanea_pct',
-  'masa_libre_grasa_kg',
-  'masa_muscular_kg',
-  'masa_muscular_esqueletica_pct',
-  'agua_corporal_total_pct',
-  'masa_osea_kg',
-  'proteinas_pct',
-  'metabolismo_basal_kcal',
-  'edad_metabolica_anios',
-  'frecuencia_cardiaca_reposo_lpm',
-];
-const CAMPOS_DATOS_CC = [...CAMPOS_NUMERICOS_CC, 'complexion'];
+const CAMPOS_NUMERICOS_CC = CAMPOS_COMPOSICION.filter(
+  (campo) => campo.tipo !== 'texto'
+).map((campo) => campo.clave);
+const CAMPOS_TEXTO_CC = CAMPOS_COMPOSICION.filter(
+  (campo) => campo.tipo === 'texto'
+).map((campo) => campo.clave);
+const CAMPOS_DATOS_CC = CAMPOS_COMPOSICION.map((campo) => campo.clave);
 
 const SQL_MEDICION_CC = `
   select m.id, m.paciente_id, to_char(m.fecha, 'YYYY-MM-DD') as fecha,
          ${CAMPOS_DATOS_CC.map((clave) => `m.${clave}`).join(', ')},
+         m.evaluaciones_escala,
          m.notas, m.origen, m.registrado_por,
          u.nombre as registrado_por_nombre,
          m.actualizado_por, m.created_at, m.updated_at, m.eliminado_en
@@ -837,7 +829,10 @@ function mapMedicionComposicion(row) {
     medicion[clave] =
       valor === null || valor === undefined || valor === '' ? null : Number(valor);
   }
-  medicion.complexion = row.complexion ?? null;
+  for (const clave of CAMPOS_TEXTO_CC) {
+    medicion[clave] = row[clave] ?? null;
+  }
+  medicion.evaluaciones_escala = normalizarJson(row.evaluaciones_escala, null);
   medicion.notas = row.notas ?? null;
   medicion.origen = row.origen ?? 'manual';
   medicion.registrado_por = row.registrado_por ?? null;
@@ -2532,6 +2527,7 @@ export const postgresRepo = {
         'paciente_id',
         'fecha',
         ...CAMPOS_DATOS_CC,
+        'evaluaciones_escala',
         'notas',
         'origen',
         'registrado_por',
@@ -2542,6 +2538,9 @@ export const postgresRepo = {
         ...CAMPOS_DATOS_CC.map((clave) =>
           datos[clave] === undefined ? null : datos[clave]
         ),
+        datos.evaluaciones_escala === undefined || datos.evaluaciones_escala === null
+          ? null
+          : JSON.stringify(datos.evaluaciones_escala),
         datos.notas ?? null,
         datos.origen ?? 'manual',
         datos.registrado_por ?? null,
@@ -2568,6 +2567,15 @@ export const postgresRepo = {
         if (campos[clave] !== undefined) {
           sets.push(`${clave} = ${add(campos[clave])}`);
         }
+      }
+      if (campos.evaluaciones_escala !== undefined) {
+        sets.push(
+          `evaluaciones_escala = ${add(
+            campos.evaluaciones_escala === null
+              ? null
+              : JSON.stringify(campos.evaluaciones_escala)
+          )}`
+        );
       }
       if (campos.fecha !== undefined) {
         sets.push(`fecha = ${add(fechaDiaSQL(campos.fecha))}`);

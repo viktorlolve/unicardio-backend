@@ -13,6 +13,7 @@
 import 'dotenv/config';
 import pg from 'pg';
 import { crearDatosDemo } from '../src/data/seed.js';
+import { CAMPOS_COMPOSICION } from '../src/utils/composicionCorporal.js';
 
 const DRY_RUN = process.argv.includes('--dry-run');
 
@@ -305,33 +306,26 @@ async function main() {
 
     // ── Mediciones de composición corporal ────────────────────────────────
     for (const m of datos.mediciones_composicion_corporal ?? []) {
-      await insertar(client, 'mediciones_composicion_corporal', {
+      const registro = {
         id: m.id,
         paciente_id: m.paciente_id,
         fecha: m.fecha,
-        peso_kg: m.peso_kg ?? null,
-        imc: m.imc ?? null,
-        grasa_corporal_pct: m.grasa_corporal_pct ?? null,
-        grasa_visceral_indice: m.grasa_visceral_indice ?? null,
-        grasa_subcutanea_pct: m.grasa_subcutanea_pct ?? null,
-        masa_libre_grasa_kg: m.masa_libre_grasa_kg ?? null,
-        masa_muscular_kg: m.masa_muscular_kg ?? null,
-        masa_muscular_esqueletica_pct: m.masa_muscular_esqueletica_pct ?? null,
-        agua_corporal_total_pct: m.agua_corporal_total_pct ?? null,
-        masa_osea_kg: m.masa_osea_kg ?? null,
-        proteinas_pct: m.proteinas_pct ?? null,
-        metabolismo_basal_kcal: m.metabolismo_basal_kcal ?? null,
-        edad_metabolica_anios: m.edad_metabolica_anios ?? null,
-        complexion: m.complexion ?? null,
-        frecuencia_cardiaca_reposo_lpm: m.frecuencia_cardiaca_reposo_lpm ?? null,
-        notas: m.notas ?? null,
-        origen: m.origen ?? 'manual',
-        registrado_por: m.registrado_por ?? null,
-        actualizado_por: m.actualizado_por ?? null,
-        created_at: m.created_at,
-        updated_at: m.updated_at,
-        eliminado_en: m.eliminado_en ?? null,
-      });
+      };
+      for (const campo of CAMPOS_COMPOSICION) {
+        registro[campo.clave] = m[campo.clave] ?? null;
+      }
+      registro.evaluaciones_escala =
+        m.evaluaciones_escala === undefined || m.evaluaciones_escala === null
+          ? null
+          : JSON.stringify(m.evaluaciones_escala);
+      registro.notas = m.notas ?? null;
+      registro.origen = m.origen ?? 'manual';
+      registro.registrado_por = m.registrado_por ?? null;
+      registro.actualizado_por = m.actualizado_por ?? null;
+      registro.created_at = m.created_at;
+      registro.updated_at = m.updated_at;
+      registro.eliminado_en = m.eliminado_en ?? null;
+      await insertar(client, 'mediciones_composicion_corporal', registro);
     }
 
     // ── Documentos clínicos ───────────────────────────────────────────────

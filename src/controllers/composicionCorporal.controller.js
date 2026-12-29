@@ -69,10 +69,34 @@ const camposMedicion = Object.fromEntries(
 
 const notasSchema = campoTexto('Las notas', 2000);
 
+/**
+ * Valoraciones y rangos personalizados que informa el equipo de bioimpedancia
+ * (JSON libre): `{ estados, rangos, segmentos, evaluacion_nutricional, fuerza_corporal }`.
+ */
+const evaluacionesSchema = z.preprocess(
+  (valor) => {
+    if (valor === undefined) return undefined;
+    if (valor === null || valor === '') return null;
+    return valor;
+  },
+  z
+    .custom((valor) => {
+      if (valor === null) return true;
+      if (typeof valor !== 'object' || Array.isArray(valor)) return false;
+      try {
+        return JSON.stringify(valor).length <= 16000;
+      } catch {
+        return false;
+      }
+    }, 'Las evaluaciones de la escala deben ser un objeto JSON de hasta 16000 caracteres.')
+    .optional()
+);
+
 const crearSchema = z.object({
   paciente_id: uuid('Paciente inválido.'),
   fecha: z.string().optional(),
   ...camposMedicion,
+  evaluaciones_escala: evaluacionesSchema,
   notas: notasSchema,
   origen: z.enum(['manual', 'importacion_pdf']).optional(),
 });
@@ -80,6 +104,7 @@ const crearSchema = z.object({
 const actualizarSchema = z.object({
   fecha: z.string().optional(),
   ...camposMedicion,
+  evaluaciones_escala: evaluacionesSchema,
   notas: notasSchema,
 });
 
@@ -103,6 +128,9 @@ function extraerCampos(body) {
   const cambios = {};
   for (const clave of CLAVES_COMPOSICION) {
     if (body[clave] !== undefined) cambios[clave] = body[clave];
+  }
+  if (body.evaluaciones_escala !== undefined) {
+    cambios.evaluaciones_escala = body.evaluaciones_escala;
   }
   if (body.notas !== undefined) cambios.notas = body.notas;
   return cambios;

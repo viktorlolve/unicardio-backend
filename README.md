@@ -35,6 +35,7 @@ Mapeos relevantes al esquema real:
 > Las migraciones antiguas de `backend/migrations/` quedaron obsoletas frente a `cardiologia-schema.sql` y se retiraron. Las migraciones versionadas desde 2026-12-15 están en `backend/migrations/`:
 > - `2026-12-17-fase4-6-usuarios-agenda-notificaciones-biometria.sql`: añade `usuarios.es_admin`, `usuarios.notificaciones_push_estado`, `agenda_bloqueos`, `notificaciones`, la categoría `biometria` y el tipo “Composición corporal”. Aplicada en Supabase el 2026-12-17; el Dr. Enrique Bujanda quedó como primer `es_admin`.
 > - `2026-12-28-mediciones-composicion-corporal.sql`: añade la tabla clínica `mediciones_composicion_corporal` (15 valores, `notas`, `origen`, auditoría y soft-delete). Idempotente y aplicada en Supabase el 2026-12-28 (0 filas en la base real). El modo demo ya la incluye en el seed (3 mediciones para María González).
+> - `2026-12-29-mediciones-composicion-corporal-escala-completa.sql`: Fase 6.2; amplía `mediciones_composicion_corporal` a 68 valores clínicos en 11 grupos, añade `evaluaciones_escala` JSONB, amplía la precisión decimal de kg/control/segmentos y actualiza el constraint de al menos un dato a los 68 campos. Idempotente y aplicada en Supabase el 2026-12-29 (0 filas en la base real). El seed demo incluye las 3 mediciones de María González con todos los valores.
 
 ## Variables de entorno
 
@@ -117,13 +118,15 @@ Flujo de carga (solo médico, `POST /api/documentos/url-carga`):
 
 ## Composición corporal
 
-Las mediciones de composición corporal viven en la tabla clínica `mediciones_composicion_corporal` (no en el JSONB `estudios`). Columnas de datos: `peso_kg`, `imc`, `grasa_corporal_pct`, `grasa_visceral_indice`, `grasa_subcutanea_pct`, `masa_libre_grasa_kg`, `masa_muscular_kg`, `masa_muscular_esqueletica_pct`, `agua_corporal_total_pct`, `masa_osea_kg`, `proteinas_pct`, `metabolismo_basal_kcal`, `edad_metabolica_anios`, `complexion` y `frecuencia_cardiaca_reposo_lpm`, más `fecha`, `notas`, `origen` (`manual` por defecto, `importacion_pdf` reservado), `registrado_por`, `actualizado_por` y `eliminado_en`.
+Las mediciones de composición corporal viven en la tabla clínica `mediciones_composicion_corporal` (no en el JSONB `estudios`). Conserva los 15 valores originales y la Fase 6.2 la amplía a 68 columnas clínicas agrupadas en 11 grupos: `generales`, `antropometria`, `grasa`, `musculo`, `hidratacion`, `control_peso`, `clinica`, `equilibrio`, `segmentario`, `proporcion_muscular` y `grasa_segmentaria`. Añade `fecha`, `evaluaciones_escala` (JSONB), `notas`, `origen` (`manual` por defecto, `importacion_pdf` reservado), `registrado_por`, `actualizado_por`, `created_at`, `updated_at` y `eliminado_en`.
 
-- Definiciones canónicas, límites de captura y rangos de referencia en `src/utils/composicionCorporal.js`. Solo IMC (18.5–24.9), grasa visceral (1–9) y agua corporal total (50–65 %) tienen rango y se marcan como `fuera_de_rango`; el resto no tiene rango fijo.
+- Definiciones canónicas, límites de captura, metadatos de presentación (`decimales`, `familia`, `segmento`, `bloque`) y rangos de referencia en `src/utils/composicionCorporal.js` (el frontend replica la definición en `frontend/src/data/composicionCorporal.js`). Solo IMC (18.5–24.9), grasa visceral (1–9) y agua corporal total (50–65 %) tienen rango fijo y se marcan como `fuera_de_rango`; el resto no genera alertas clínicas.
+- `evaluaciones_escala` guarda los datos cualitativos que informa el equipo: `{ estados: { <clave>: "<estado>" }, rangos: { <clave>: { min, max, texto } }, segmentos: { equilibrio | analisis | proporcion_muscular | grasa: { <segmento>: "<evaluación>" } }, evaluacion_nutricional: { agua_corporal, proteina, masa_grasa, masa_osea }, fuerza_corporal: { superior, inferior, musculo } }`. En la API se muestra como «Escala: rango · estado» en estilo neutro; no cuenta para el mínimo de un valor clínico ni genera `fuera_de_rango`.
 - Endpoints (montados en `/api/composicion-corporal`):
   - `GET /`: el paciente obtiene solo sus mediciones; médico y staff deben indicar un `paciente_id` visible (el médico sin parámetro se limita a sus pacientes visibles y el staff obtiene todas).
-  - `POST /`, `PATCH /:id`, `DELETE /:id`: solo médico y staff; se exige al menos un valor de medición (al crear y tras un `PATCH`); eliminar es borrado lógico. Al crear se notifica al paciente (`tipo: 'nueva_medicion_corporal'`, `ruta: '/paciente/composicion-corporal'`).
-  - `GET /:id/pdf`: devuelve el informe PDF (paciente dueño o médico/staff con acceso). El PDF lo genera `src/services/pdfComposicionCorporal.js` con PDFKit (encabezado de marca, panel del paciente, tarjetas destacadas, tabla agrupada de los 15 valores, notas e historial de las últimas 8 tomas).
+  - `POST /`, `PATCH /:id`, `DELETE /:id`: solo médico y staff; se exige al menos un valor clínico entre los 68 campos (al crear y tras un `PATCH`, que rechaza con 400 si la medición quedaría sin valores); eliminar es borrado lógico. Al crear se notifica al paciente (`tipo: 'nueva_medicion_corporal'`, `ruta: '/paciente/composicion-corporal'`).
+  - `GET /:id/pdf`: devuelve el informe PDF (paciente dueño o médico/staff con acceso). El PDF lo genera `src/services/pdfComposicionCorporal.js` con PDFKit (encabezado de marca, panel del paciente, tarjetas destacadas, tablas por grupo solo con los valores informados, columna de referencia con rango fijo o «Escala: rango · estado», bloque de valoraciones de la escala, recomendaciones, notas e historial de las últimas 8 tomas).
+- No se almacenan artefactos del CSV/PDF sin significado clínico (ID del usuario, barras numéricas de referencia, casillas de diagnóstico de obesidad ni texto crudo de grasa visceral). La fecha de medición del PDF se guarda en `fecha`.
 - El botón “Importar desde PDF” del frontend es solo un placeholder: no sube ni interpreta archivos.
 
 ## Smoke test
@@ -134,7 +137,7 @@ Con la API corriendo:
 node scripts/smoke.mjs
 ```
 
-Verifica login de los tres roles, dashboard, pacientes, reserva y confirmación de citas, bloqueo de doble reserva, carga de resultados con detección de valores fuera de rango, documentos, chat, la regla de visibilidad y la Fase 6.1 de composición corporal (listado, CRUD, permisos, rangos, PDF, notificación y borrado lógico). En modo demo pasa 69/69.
+Verifica login de los tres roles, dashboard, pacientes, reserva y confirmación de citas, bloqueo de doble reserva, carga de resultados con detección de valores fuera de rango, documentos, chat, la regla de visibilidad y las fases 6.1/6.2 de composición corporal (listado, CRUD, permisos, rangos, PDF, notificación, borrado lógico, valores extendidos y `evaluaciones_escala`, creación con la escala completa, validación de `altura_cm` y `evaluaciones_escala`, PATCH que conserva evaluaciones y limpia campos, y PATCH que no deja la medición sin valores). En modo demo pasa 72/72.
 
 > El smoke test **modifica los datos demo** (y en PostgreSQL crea registros reales). Reiniciar el backend restaura el seed original en modo demo.
 

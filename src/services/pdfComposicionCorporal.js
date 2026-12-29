@@ -5,8 +5,9 @@ import { evaluarMedicion } from '../utils/composicionCorporal.js';
 
 /**
  * Informe PDF de una medición de composición corporal (bioimpedancia):
- * encabezado de marca, panel del paciente, indicadores destacados, tabla
- * agrupada con los 15 valores, notas clínicas e historial comparativo.
+ * encabezado de marca, panel del paciente, indicadores destacados, tablas
+ * agrupadas con todos los valores informados, valoraciones de la escala,
+ * recomendaciones, notas clínicas e historial comparativo.
  */
 
 const COLOR = {
@@ -54,15 +55,23 @@ function formatearFecha(valor) {
   return `${dia}/${mes}/${anio}`;
 }
 
+function formatearNumero(numero, decimales = 1) {
+  if (!Number.isFinite(numero)) return '—';
+  const precision = Number.isInteger(decimales) && decimales > 0 ? decimales : 1;
+  const factor = 10 ** precision;
+  const redondeado = Math.round(numero * factor) / factor;
+  return redondeado
+    .toFixed(precision)
+    .replace(/\.?0+$/, '')
+    .replace('.', ',');
+}
+
 function formatearValor(campo, valor) {
   if (valor === null || valor === undefined || valor === '') return '—';
   if (campo?.tipo === 'texto') return String(valor);
   const numero = Number(valor);
   if (!Number.isFinite(numero)) return '—';
-  const redondeado = Math.round(numero * 10) / 10;
-  return Number.isInteger(redondeado)
-    ? String(redondeado)
-    : redondeado.toFixed(1).replace('.', ',');
+  return formatearNumero(numero, campo?.decimales ?? 1);
 }
 
 function rangoTexto(campo) {
@@ -74,6 +83,38 @@ function rangoTexto(campo) {
   if (min !== null && min !== undefined) return `≥ ${formatearValor(campo, min)}`;
   if (max !== null && max !== undefined) return `≤ ${formatearValor(campo, max)}`;
   return '—';
+}
+
+function textoRangoEscala(rango) {
+  if (!rango || typeof rango !== 'object') return '';
+  const min = rango.min;
+  const max = rango.max;
+  if (
+    min !== null &&
+    min !== undefined &&
+    Number.isFinite(Number(min)) &&
+    max !== null &&
+    max !== undefined &&
+    Number.isFinite(Number(max))
+  ) {
+    return `${formatearNumero(Number(min), 2)} – ${formatearNumero(Number(max), 2)}`;
+  }
+  if (rango.texto) return String(rango.texto).replace(/~/g, ' – ');
+  return '';
+}
+
+/** Texto de referencia de la columna: rango fijo o información de la escala. */
+function referenciaCampo(campo) {
+  const tieneFijo =
+    (campo?.refMin !== null && campo?.refMin !== undefined) ||
+    (campo?.refMax !== null && campo?.refMax !== undefined);
+  if (tieneFijo) return rangoTexto(campo);
+  const rango = textoRangoEscala(campo?.escala?.rango);
+  const estado = campo?.escala?.estado ? String(campo.escala.estado).trim() : '';
+  const partes = [];
+  if (rango) partes.push(rango);
+  if (estado) partes.push(estado);
+  return partes.length ? `Escala: ${partes.join(' · ')}` : '—';
 }
 
 function limpiarNombreArchivo(texto) {
@@ -362,61 +403,72 @@ export function generarPdfComposicionCorporal({ medicion, historial = [], pacien
       doc.y = y + 18;
     };
 
-    tituloSeccion('Indicadores destacados');
+    const destacadas = CLAVES_DESTACADAS.map((clave) => camposPorClave.get(clave)).filter(
+      (campo) => campo && campo.valor !== null && campo.valor !== ''
+    );
     const gap = 10;
     const cardAncho = (anchoContenido - gap * 3) / 4;
     const cardAlto = 62;
-    const yCards = doc.y;
-    CLAVES_DESTACADAS.forEach((clave, indice) => {
-      const campo = camposPorClave.get(clave);
-      if (!campo) return;
-      const x = MARGEN + indice * (cardAncho + gap);
-      const fondo = campo.fuera_de_rango ? COLOR.bandaAlerta : COLOR.verdeSuave;
-      const borde = campo.fuera_de_rango ? COLOR.lineaAlerta : COLOR.lineaVerde;
-      doc.roundedRect(x, yCards, cardAncho, cardAlto, 5).fillAndStroke(fondo, borde);
-      doc
-        .font(F.semibold)
-        .fontSize(6.5)
-        .fillColor(COLOR.suave)
-        .text(campo.etiqueta.toUpperCase(), x + 9, yCards + 9, {
-          width: cardAncho - 18,
-          lineBreak: false,
-          ellipsis: true,
-          characterSpacing: 0.3,
-        });
-      doc
-        .font(F.bold)
-        .fontSize(17)
-        .fillColor(campo.fuera_de_rango ? COLOR.alerta : COLOR.tinta)
-        .text(formatearValor(campo, campo.valor), x + 9, yCards + 22, {
-          width: cardAncho - 18,
-          lineBreak: false,
-        });
-      const sub = campo.fuera_de_rango
-        ? `Fuera de rango · Ref. ${rangoTexto(campo)}`
-        : campo.refMin !== null && campo.refMin !== undefined
-          ? `${campo.unidad} · Ref. ${rangoTexto(campo)}`
-          : campo.unidad || 'Sin unidad';
-      doc
-        .font(F.base)
-        .fontSize(6.8)
-        .fillColor(campo.fuera_de_rango ? COLOR.alerta : COLOR.suave)
-        .text(sub, x + 9, yCards + 46, {
-          width: cardAncho - 18,
-          lineBreak: false,
-          ellipsis: true,
-        });
-    });
-    doc.y = yCards + cardAlto + 14;
+    if (destacadas.length) {
+      tituloSeccion('Indicadores destacados');
+      const yCards = doc.y;
+      destacadas.forEach((campo, indice) => {
+        const x = MARGEN + indice * (cardAncho + gap);
+        const fondo = campo.fuera_de_rango ? COLOR.bandaAlerta : COLOR.verdeSuave;
+        const borde = campo.fuera_de_rango ? COLOR.lineaAlerta : COLOR.lineaVerde;
+        doc.roundedRect(x, yCards, cardAncho, cardAlto, 5).fillAndStroke(fondo, borde);
+        doc
+          .font(F.semibold)
+          .fontSize(6.5)
+          .fillColor(COLOR.suave)
+          .text(campo.etiqueta.toUpperCase(), x + 9, yCards + 9, {
+            width: cardAncho - 18,
+            lineBreak: false,
+            ellipsis: true,
+            characterSpacing: 0.3,
+          });
+        doc
+          .font(F.bold)
+          .fontSize(17)
+          .fillColor(campo.fuera_de_rango ? COLOR.alerta : COLOR.tinta)
+          .text(formatearValor(campo, campo.valor), x + 9, yCards + 22, {
+            width: cardAncho - 18,
+            lineBreak: false,
+          });
+        const sub = campo.fuera_de_rango
+          ? `Fuera de rango · Ref. ${rangoTexto(campo)}`
+          : campo.refMin !== null && campo.refMin !== undefined
+            ? `${campo.unidad} · Ref. ${rangoTexto(campo)}`
+            : campo.unidad || 'Sin unidad';
+        doc
+          .font(F.base)
+          .fontSize(6.8)
+          .fillColor(campo.fuera_de_rango ? COLOR.alerta : COLOR.suave)
+          .text(sub, x + 9, yCards + 46, {
+            width: cardAncho - 18,
+            lineBreak: false,
+            ellipsis: true,
+          });
+      });
+      doc.y = yCards + cardAlto + 14;
+    }
 
-    // ── Tabla agrupada con los 15 valores ───────────────────────────────
-    tituloSeccion('Mediciones completas');
+    // ── Tablas agrupadas con los valores informados ─────────────────────
+    const camposConValor = (grupo) =>
+      grupo.campos.filter(
+        (campo) =>
+          !campo.bloque && campo.valor !== null && campo.valor !== undefined && campo.valor !== ''
+      );
+    const hayTablas = grupos.some((grupo) => camposConValor(grupo).length > 0);
+    if (hayTablas) {
+      tituloSeccion('Mediciones completas');
+    }
 
     const COL = {
-      parametro: { x: MARGEN + 10, ancho: 190 },
-      resultado: { x: MARGEN + 207, ancho: 85 },
-      unidad: { x: MARGEN + 296, ancho: 70 },
-      referencia: { x: MARGEN + 370, ancho: bordeDerecho - (MARGEN + 370) - 8 },
+      parametro: { x: MARGEN + 10, ancho: 172 },
+      resultado: { x: MARGEN + 188, ancho: 76 },
+      unidad: { x: MARGEN + 270, ancho: 58 },
+      referencia: { x: MARGEN + 334, ancho: bordeDerecho - (MARGEN + 334) - 8 },
     };
 
     const dibujarEncabezadoTabla = () => {
@@ -496,7 +548,7 @@ export function generarPdfComposicionCorporal({ medicion, historial = [], pacien
         .font(F.base)
         .fontSize(8)
         .fillColor(COLOR.suave)
-        .text(rangoTexto(campo), COL.referencia.x, y + 4.5, {
+        .text(referenciaCampo(campo), COL.referencia.x, y + 4.5, {
           width: COL.referencia.ancho,
           lineBreak: false,
           ellipsis: true,
@@ -505,7 +557,8 @@ export function generarPdfComposicionCorporal({ medicion, historial = [], pacien
     };
 
     for (const grupo of grupos) {
-      if (!grupo.campos.length) continue;
+      const camposTabla = camposConValor(grupo);
+      if (!camposTabla.length) continue;
       asegurarEspacio(18 + 17 + 17);
       const yGrupo = doc.y;
       doc.fillOpacity(0.08).rect(MARGEN, yGrupo, anchoContenido, 16).fill(COLOR.verde).fillOpacity(1);
@@ -522,7 +575,7 @@ export function generarPdfComposicionCorporal({ medicion, historial = [], pacien
       doc.y = yGrupo + 19;
 
       dibujarEncabezadoTabla();
-      for (const campo of grupo.campos) {
+      for (const campo of camposTabla) {
         if (doc.y + ALTO_FILA > limiteInferior()) {
           doc.addPage();
           dibujarEncabezadoTabla();
@@ -534,20 +587,131 @@ export function generarPdfComposicionCorporal({ medicion, historial = [], pacien
     }
 
     // Nota de rangos
-    asegurarEspacio(16);
-    doc
-      .font(F.italic)
-      .fontSize(7)
-      .fillColor(COLOR.tenue)
-      .text(
-        'Los rangos de referencia mostrados aplican al IMC (18,5 – 24,9), la grasa visceral (1 – 9) y el agua corporal total (50 – 65 %). ' +
-          'El resto de los valores se informa sin rango fijo y debe interpretarse en contexto clínico. ' +
-          'Los valores en rojo con triángulo están fuera del rango de referencia.',
-        MARGEN,
-        doc.y,
-        { width: anchoContenido }
-      );
-    doc.y += 12;
+    if (hayTablas) {
+      asegurarEspacio(16);
+      doc
+        .font(F.italic)
+        .fontSize(7)
+        .fillColor(COLOR.tenue)
+        .text(
+          'Los rangos de referencia fijos aplican al IMC (18,5 – 24,9), la grasa visceral (1 – 9) y el agua corporal total (50 – 65 %). ' +
+            'El resto de los valores no tiene rango fijo y debe interpretarse en contexto clínico. ' +
+            'Cuando el equipo informa un rango personalizado o una valoración, se muestra como «Escala: …» con carácter informativo. ' +
+            'Los valores en rojo con triángulo están fuera del rango de referencia.',
+          MARGEN,
+          doc.y,
+          { width: anchoContenido }
+        );
+      doc.y += 12;
+    }
+
+    // ── Valoraciones de la escala ───────────────────────────────────────
+    const evaluaciones = medicion?.evaluaciones_escala;
+    const ETIQUETAS_NUTRICIONAL = {
+      agua_corporal: 'Agua corporal',
+      proteina: 'Proteína',
+      masa_grasa: 'Masa grasa corporal',
+      masa_osea: 'Masa ósea',
+    };
+    const ETIQUETAS_FUERZA = {
+      superior: 'Superior',
+      inferior: 'Inferior',
+      musculo: 'Músculo',
+    };
+    const listarEstados = (objeto, etiquetas) =>
+      objeto && typeof objeto === 'object' && !Array.isArray(objeto)
+        ? Object.entries(objeto)
+            .filter(
+              ([clave, estado]) =>
+                etiquetas[clave] &&
+                estado !== null &&
+                estado !== undefined &&
+                String(estado).trim() !== ''
+            )
+            .map(([clave, estado]) => ({
+              etiqueta: etiquetas[clave],
+              estado: String(estado).trim(),
+            }))
+        : [];
+    const columnasValoracion = [
+      {
+        titulo: 'EVALUACIÓN NUTRICIONAL',
+        items: listarEstados(evaluaciones?.evaluacion_nutricional, ETIQUETAS_NUTRICIONAL),
+      },
+      {
+        titulo: 'FUERZA CORPORAL',
+        items: listarEstados(evaluaciones?.fuerza_corporal, ETIQUETAS_FUERZA),
+      },
+    ].filter((columna) => columna.items.length);
+
+    if (columnasValoracion.length) {
+      const filasValoracion = Math.max(...columnasValoracion.map((col) => col.items.length));
+      const altoValoracion = 28 + filasValoracion * 14 + 6;
+      asegurarEspacio(24 + altoValoracion);
+      tituloSeccion('Valoraciones de la escala');
+      const yCaja = doc.y;
+      doc
+        .roundedRect(MARGEN, yCaja, anchoContenido, altoValoracion, 5)
+        .fillAndStroke(COLOR.fondo, COLOR.lineaSuave);
+      const anchoMitad = (anchoContenido - 28) / 2;
+      columnasValoracion.forEach((columna, indice) => {
+        const x = MARGEN + 14 + indice * (anchoMitad + 14);
+        doc
+          .font(F.semibold)
+          .fontSize(6.8)
+          .fillColor(COLOR.tenue)
+          .text(columna.titulo, x, yCaja + 9, {
+            width: anchoMitad,
+            lineBreak: false,
+            characterSpacing: 0.3,
+          });
+        columna.items.forEach((item, fila) => {
+          const yFila = yCaja + 24 + fila * 14;
+          doc
+            .font(F.base)
+            .fontSize(8.2)
+            .fillColor(COLOR.tinta)
+            .text(item.etiqueta, x, yFila, {
+              width: anchoMitad - 74,
+              lineBreak: false,
+              ellipsis: true,
+            });
+          doc
+            .font(F.semibold)
+            .fontSize(8.2)
+            .fillColor(COLOR.suave)
+            .text(item.estado, x, yFila, {
+              width: anchoMitad,
+              align: 'right',
+              lineBreak: false,
+              ellipsis: true,
+            });
+        });
+      });
+      doc.y = yCaja + altoValoracion + 12;
+    }
+
+    // ── Recomendaciones de la escala (texto largo) ──────────────────────
+    for (const campo of todosLosCampos.filter(
+      (item) => item.bloque && item.valor !== null && item.valor !== undefined && item.valor !== ''
+    )) {
+      const textoBloque = String(campo.valor).trim();
+      asegurarEspacio(46);
+      tituloSeccion(campo.etiqueta);
+      doc.font(F.base).fontSize(8.8);
+      const altoBloque = doc.heightOfString(textoBloque, { width: anchoContenido - 20 }) + 16;
+      if (doc.y + altoBloque > limiteInferior()) doc.addPage();
+      const yBloque = doc.y;
+      doc
+        .roundedRect(MARGEN, yBloque, anchoContenido, altoBloque, 4)
+        .fillAndStroke(COLOR.fondo, COLOR.lineaSuave);
+      doc
+        .font(F.base)
+        .fontSize(8.8)
+        .fillColor(COLOR.tinta)
+        .text(textoBloque, MARGEN + 10, yBloque + 8, { width: anchoContenido - 20 });
+      doc.y = yBloque + altoBloque + 14;
+    }
 
     // ── Notas clínicas ──────────────────────────────────────────────────
     if (medicion?.notas && String(medicion.notas).trim()) {
@@ -616,7 +780,7 @@ export function generarPdfComposicionCorporal({ medicion, historial = [], pacien
           const esFecha = col.clave === 'fecha';
           const texto = esFecha
             ? formatearFecha(fila.fecha)
-            : formatearValor({ tipo: 'decimal' }, fila[col.clave]);
+            : formatearValor({ tipo: 'decimal', decimales: 1 }, fila[col.clave]);
           doc
             .font(esActual ? F.semibold : F.base)
             .fontSize(esFecha ? 7.8 : 8.2)

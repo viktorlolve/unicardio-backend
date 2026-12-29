@@ -306,6 +306,11 @@ export function medicionComposicionResumen(medicion) {
       normalizada[campo.clave] = numeroONull(medicion[campo.clave]);
     }
   }
+  const evaluaciones = medicion.evaluaciones_escala;
+  normalizada.evaluaciones_escala =
+    evaluaciones && typeof evaluaciones === 'object' && !Array.isArray(evaluaciones)
+      ? evaluaciones
+      : null;
   return {
     ...normalizada,
     registrado_por_nombre:

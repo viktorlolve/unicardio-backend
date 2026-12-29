@@ -513,6 +513,24 @@ const main = async () => {
       !listaPaciente[0]?.fuera_de_rango.includes('grasa_visceral_indice') &&
       !listaPaciente[0]?.fuera_de_rango.includes('agua_corporal_total_pct')
   );
+  ok(
+    'composición corporal: valores extendidos y evaluaciones de la escala en la última toma',
+    listaPaciente[0]?.edad_anios === 59 &&
+      listaPaciente[0]?.genero === 'Mujer' &&
+      listaPaciente[0]?.altura_cm === 170 &&
+      listaPaciente[0]?.masa_grasa_kg === 22.21 &&
+      listaPaciente[0]?.masa_muscular_esqueletica_kg === 30.1 &&
+      listaPaciente[0]?.agua_corporal_l === 37.1 &&
+      listaPaciente[0]?.control_peso_kg === -3.9 &&
+      listaPaciente[0]?.relacion_cintura_cadera === 0.88 &&
+      listaPaciente[0]?.pierna_derecha_grasa_segmentaria_pct === 4.3 &&
+      String(listaPaciente[0]?.recomendaciones ?? '').includes('entrenamiento de fuerza') &&
+      listaPaciente[0]?.evaluaciones_escala?.estados?.proteina_kg === 'por encima' &&
+      listaPaciente[0]?.evaluaciones_escala?.segmentos?.grasa?.tronco === 'Alto' &&
+      listaPaciente[0]?.evaluaciones_escala?.evaluacion_nutricional?.agua_corporal ===
+        'normal' &&
+      listaPaciente[0]?.evaluaciones_escala?.fuerza_corporal?.superior === 'normal'
+  );
 
   const maria = pacientes.json.datos.find((p) => String(p.nombre).includes('María'));
   const jose = pacientes.json.datos.find((p) => String(p.nombre).includes('José'));
@@ -539,21 +557,84 @@ const main = async () => {
   const medicionDemo = {
     paciente_id: jose.id,
     fecha: '2026-01-15',
+    edad_anios: 72,
+    genero: 'Hombre',
+    altura_cm: 170,
+    puntuacion_condicion_fisica: 82.5,
     peso_kg: 80.5,
     imc: 31.2,
     grasa_corporal_pct: 28.4,
+    masa_grasa_kg: 22.86,
     grasa_visceral_indice: 12,
     grasa_subcutanea_pct: 22.1,
-    masa_libre_grasa_kg: 57.6,
+    masa_grasa_subcutanea_kg: 18.32,
+    masa_libre_grasa_kg: 57.64,
+    masa_magra_blanda_kg: 54.74,
     masa_muscular_kg: 35.2,
+    masa_muscular_esqueletica_kg: 31.45,
     masa_muscular_esqueletica_pct: 41.5,
-    agua_corporal_total_pct: 46.8,
+    indice_masa_muscular_pct: 74.2,
+    smi: 7.9,
     masa_osea_kg: 2.9,
+    proporcion_hueso_pct: 3.6,
+    agua_corporal_total_pct: 46.8,
+    agua_corporal_l: 37.67,
     proteinas_pct: 17.4,
+    proteina_kg: 14.02,
     metabolismo_basal_kcal: 1620,
     edad_metabolica_anios: 48,
+    peso_deseado_kg: 71.5,
+    control_peso_kg: -9.0,
+    control_grasa_kg: -8.4,
+    control_muscular_kg: 0.6,
     complexion: 'Robusta',
     frecuencia_cardiaca_reposo_lpm: 74,
+    relacion_cintura_cadera: 0.92,
+    clasificacion_corporal: 'Sobrepeso',
+    recomendaciones: 'Primera recomendación.\nSegunda recomendación.',
+    equilibrio_superior: 'Equilibrado',
+    equilibrio_inferior: 'Ligeramente desequilibrado',
+    equilibrio_superior_inferior: 'Ligeramente desequilibrado',
+    brazo_izquierdo_masa_magra_blanda_kg: 2.44,
+    brazo_izquierdo_masa_magra_blanda_pct: 86.2,
+    brazo_derecho_masa_magra_blanda_kg: 2.52,
+    brazo_derecho_masa_magra_blanda_pct: 88.9,
+    tronco_masa_magra_blanda_kg: 25.4,
+    tronco_masa_magra_blanda_pct: 92.1,
+    pierna_izquierda_masa_magra_blanda_kg: 8.12,
+    pierna_izquierda_masa_magra_blanda_pct: 89.4,
+    pierna_derecha_masa_magra_blanda_kg: 8.3,
+    pierna_derecha_masa_magra_blanda_pct: 91.2,
+    brazo_izquierdo_masa_magra_kg: 1.21,
+    brazo_izquierdo_masa_magra_pct: 165.4,
+    brazo_derecho_masa_magra_kg: 1.24,
+    brazo_derecho_masa_magra_pct: 168.7,
+    tronco_masa_magra_kg: 9.86,
+    tronco_masa_magra_pct: 189.2,
+    pierna_izquierda_masa_magra_kg: 2.48,
+    pierna_izquierda_masa_magra_pct: 142.1,
+    pierna_derecha_masa_magra_kg: 2.51,
+    pierna_derecha_masa_magra_pct: 144.3,
+    brazo_izquierdo_proporcion_muscular_pct: 3.8,
+    brazo_derecho_proporcion_muscular_pct: 3.9,
+    tronco_proporcion_muscular_pct: 32.7,
+    pierna_izquierda_proporcion_muscular_pct: 10.9,
+    pierna_derecha_proporcion_muscular_pct: 11.0,
+    brazo_izquierdo_grasa_segmentaria_pct: 1.4,
+    brazo_derecho_grasa_segmentaria_pct: 1.4,
+    tronco_grasa_segmentaria_pct: 11.2,
+    pierna_izquierda_grasa_segmentaria_pct: 3.1,
+    pierna_derecha_grasa_segmentaria_pct: 3.1,
+    evaluaciones_escala: {
+      estados: { proteina_kg: 'por encima', masa_osea_kg: 'por debajo' },
+      rangos: { proteina_kg: { min: 9.16, max: 11.19, texto: '9.16~11.19' } },
+      segmentos: {
+        equilibrio: { brazo_izquierdo: 'Cumplida', pierna_derecha: 'Por debajo' },
+        grasa: { tronco: 'Alto' },
+      },
+      evaluacion_nutricional: { agua_corporal: 'normal', proteina: 'por encima' },
+      fuerza_corporal: { superior: 'normal', musculo: 'normal' },
+    },
     notas: 'Medición de prueba automática.',
   };
   const ccCrear = await pedir('/composicion-corporal', {
@@ -563,10 +644,26 @@ const main = async () => {
   });
   const creada = ccCrear.json.datos;
   ok(
-    'composición corporal: médico crea medición con los 15 valores',
+    'composición corporal: médico crea medición con los valores completos de la escala',
     ccCrear.status === 201 &&
       Boolean(creada?.id) &&
       creada.peso_kg === 80.5 &&
+      creada.edad_anios === 72 &&
+      creada.genero === 'Hombre' &&
+      creada.altura_cm === 170 &&
+      creada.puntuacion_condicion_fisica === 82.5 &&
+      creada.masa_grasa_kg === 22.86 &&
+      creada.masa_muscular_esqueletica_kg === 31.45 &&
+      creada.masa_grasa_subcutanea_kg === 18.32 &&
+      creada.control_peso_kg === -9 &&
+      creada.relacion_cintura_cadera === 0.92 &&
+      creada.pierna_derecha_grasa_segmentaria_pct === 3.1 &&
+      creada.recomendaciones === 'Primera recomendación.\nSegunda recomendación.' &&
+      creada.evaluaciones_escala?.estados?.proteina_kg === 'por encima' &&
+      creada.evaluaciones_escala?.rangos?.proteina_kg?.max === 11.19 &&
+      creada.evaluaciones_escala?.segmentos?.grasa?.tronco === 'Alto' &&
+      creada.evaluaciones_escala?.evaluacion_nutricional?.agua_corporal === 'normal' &&
+      creada.evaluaciones_escala?.fuerza_corporal?.musculo === 'normal' &&
       creada.edad_metabolica_anios === 48 &&
       creada.frecuencia_cardiaca_reposo_lpm === 74 &&
       creada.complexion === 'Robusta' &&
@@ -602,6 +699,22 @@ const main = async () => {
         (d) => d.campo === 'frecuencia_cardiaca_reposo_lpm'
       )
   );
+  const ccEscalaInvalida = await pedir('/composicion-corporal', {
+    method: 'POST',
+    token: medico.token,
+    body: {
+      paciente_id: jose.id,
+      fecha: '2026-01-15',
+      altura_cm: 20,
+      evaluaciones_escala: ['no', 'es', 'objeto'],
+    },
+  });
+  ok(
+    'composición corporal: valida altura y evaluaciones_escala',
+    ccEscalaInvalida.status === 400 &&
+      (ccEscalaInvalida.json.detalles ?? []).some((d) => d.campo === 'altura_cm') &&
+      (ccEscalaInvalida.json.detalles ?? []).some((d) => d.campo === 'evaluaciones_escala')
+  );
   const ccVacia = await pedir('/composicion-corporal', {
     method: 'POST',
     token: medico.token,
@@ -623,16 +736,22 @@ const main = async () => {
       imc: 24.1,
       complexion: 'Atlética',
       edad_metabolica_anios: null,
+      control_peso_kg: -8.4,
+      recomendaciones: 'Recomendación actualizada.',
       notas: 'Actualizada por prueba.',
     },
   });
   ok(
-    'composición corporal: bioanalista actualiza y limpia campos',
+    'composición corporal: bioanalista actualiza, limpia y conserva campos',
     ccPatch.status === 200 &&
       ccPatch.json.datos?.peso_kg === 79.9 &&
       ccPatch.json.datos?.imc === 24.1 &&
       ccPatch.json.datos?.complexion === 'Atlética' &&
       ccPatch.json.datos?.edad_metabolica_anios === null &&
+      ccPatch.json.datos?.control_peso_kg === -8.4 &&
+      ccPatch.json.datos?.recomendaciones === 'Recomendación actualizada.' &&
+      ccPatch.json.datos?.evaluaciones_escala?.estados?.proteina_kg === 'por encima' &&
+      ccPatch.json.datos?.evaluaciones_escala?.segmentos?.grasa?.tronco === 'Alto' &&
       ccPatch.json.datos?.notas === 'Actualizada por prueba.' &&
       !(ccPatch.json.datos?.fuera_de_rango ?? []).includes('imc')
   );
@@ -680,6 +799,15 @@ const main = async () => {
     ccNueva.status === 201 &&
       ccNueva.json.datos?.peso_kg === 70.2 &&
       ccNueva.json.datos?.complexion === 'Normal'
+  );
+  const ccPatchVacia = await pedir(`/composicion-corporal/${ccNueva.json.datos.id}`, {
+    method: 'PATCH',
+    token: medico.token,
+    body: { peso_kg: null, complexion: null },
+  });
+  ok(
+    'composición corporal: PATCH no deja la medición sin valores',
+    ccPatchVacia.status === 400
   );
   const notifs = await pedir('/notificaciones', { token: paciente.token });
   ok(
