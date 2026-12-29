@@ -33,8 +33,8 @@ export function crearDatosDemo() {
     {
       id: uid(201),
       nombre: 'Sede principal',
-      direccion: 'Caracas, Venezuela',
-      telefono: '+58 212-000-0000',
+      direccion: 'Hospital Metropolitano del Norte Piso 2 Consultorio 45',
+      telefono: '+58 414-4284844',
       created_at: ahora,
     },
   ];
