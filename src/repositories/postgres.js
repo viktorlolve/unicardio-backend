@@ -796,6 +796,68 @@ function mapNotificacion(row) {
   };
 }
 
+// ────────────────────── Composición corporal ──────────────────────
+
+const CAMPOS_NUMERICOS_CC = [
+  'peso_kg',
+  'imc',
+  'grasa_corporal_pct',
+  'grasa_visceral_indice',
+  'grasa_subcutanea_pct',
+  'masa_libre_grasa_kg',
+  'masa_muscular_kg',
+  'masa_muscular_esqueletica_pct',
+  'agua_corporal_total_pct',
+  'masa_osea_kg',
+  'proteinas_pct',
+  'metabolismo_basal_kcal',
+  'edad_metabolica_anios',
+  'frecuencia_cardiaca_reposo_lpm',
+];
+const CAMPOS_DATOS_CC = [...CAMPOS_NUMERICOS_CC, 'complexion'];
+
+const SQL_MEDICION_CC = `
+  select m.id, m.paciente_id, to_char(m.fecha, 'YYYY-MM-DD') as fecha,
+         ${CAMPOS_DATOS_CC.map((clave) => `m.${clave}`).join(', ')},
+         m.notas, m.origen, m.registrado_por,
+         u.nombre as registrado_por_nombre,
+         m.actualizado_por, m.created_at, m.updated_at, m.eliminado_en
+    from mediciones_composicion_corporal m
+    left join usuarios u on u.id = m.registrado_por`;
+
+function mapMedicionComposicion(row) {
+  if (!row) return null;
+  const medicion = {
+    id: row.id,
+    paciente_id: row.paciente_id,
+    fecha: row.fecha,
+  };
+  for (const clave of CAMPOS_NUMERICOS_CC) {
+    const valor = row[clave];
+    medicion[clave] =
+      valor === null || valor === undefined || valor === '' ? null : Number(valor);
+  }
+  medicion.complexion = row.complexion ?? null;
+  medicion.notas = row.notas ?? null;
+  medicion.origen = row.origen ?? 'manual';
+  medicion.registrado_por = row.registrado_por ?? null;
+  medicion.registrado_por_nombre = row.registrado_por_nombre ?? null;
+  medicion.actualizado_por = row.actualizado_por ?? null;
+  medicion.created_at = iso(row.created_at);
+  medicion.updated_at = iso(row.updated_at);
+  medicion.eliminado_en = iso(row.eliminado_en);
+  return medicion;
+}
+
+async function buscarMedicionComposicionPorId(id) {
+  if (!esUUID(id)) return null;
+  const { rows } = await query(
+    `${SQL_MEDICION_CC} where m.id = $1 and m.eliminado_en is null`,
+    [id]
+  );
+  return rows[0] ? mapMedicionComposicion(rows[0]) : null;
+}
+
 // ───────────────────────────── Repositorio ─────────────────────────────
 
 export const postgresRepo = {
@@ -2432,6 +2494,114 @@ export const postgresRepo = {
       );
       if (!rows[0]) return null;
       return buscarEstudioPorId(id);
+    },
+  },
+
+  composicionCorporal: {
+    async listar(filtros = {}) {
+      const { pacienteId, pacienteIds } = filtros;
+      const where = ['m.eliminado_en is null'];
+      const params = [];
+      const add = (valor) => {
+        params.push(valor);
+        return `$${params.length}`;
+      };
+      if (pacienteId) {
+        if (!esUUID(pacienteId)) return [];
+        where.push(`m.paciente_id = ${add(pacienteId)}`);
+      }
+      if (pacienteIds) {
+        if (!pacienteIds.length) return [];
+        where.push(`m.paciente_id = any(${add(pacienteIds)}::uuid[])`);
+      }
+      const { rows } = await query(
+        `${SQL_MEDICION_CC}
+          where ${where.join(' and ')}
+          order by m.fecha desc, m.created_at desc`,
+        params
+      );
+      return rows.map(mapMedicionComposicion);
+    },
+
+    async buscarPorId(id) {
+      return buscarMedicionComposicionPorId(id);
+    },
+
+    async crear(datos) {
+      const columnas = [
+        'paciente_id',
+        'fecha',
+        ...CAMPOS_DATOS_CC,
+        'notas',
+        'origen',
+        'registrado_por',
+      ];
+      const valores = [
+        datos.paciente_id,
+        fechaDiaSQL(datos.fecha) ?? fechaVenezuela(),
+        ...CAMPOS_DATOS_CC.map((clave) =>
+          datos[clave] === undefined ? null : datos[clave]
+        ),
+        datos.notas ?? null,
+        datos.origen ?? 'manual',
+        datos.registrado_por ?? null,
+      ];
+      const marcadores = valores.map((_, i) => `$${i + 1}`).join(', ');
+      const { rows } = await query(
+        `insert into mediciones_composicion_corporal (${columnas.join(', ')})
+         values (${marcadores})
+         returning id`,
+        valores
+      );
+      return buscarMedicionComposicionPorId(rows[0].id);
+    },
+
+    async actualizar(id, campos, usuarioId) {
+      if (!esUUID(id)) return null;
+      const sets = [];
+      const params = [];
+      const add = (valor) => {
+        params.push(valor);
+        return `$${params.length}`;
+      };
+      for (const clave of CAMPOS_DATOS_CC) {
+        if (campos[clave] !== undefined) {
+          sets.push(`${clave} = ${add(campos[clave])}`);
+        }
+      }
+      if (campos.fecha !== undefined) {
+        sets.push(`fecha = ${add(fechaDiaSQL(campos.fecha))}`);
+      }
+      if (campos.notas !== undefined) {
+        sets.push(`notas = ${add(campos.notas)}`);
+      }
+      if (!sets.length) return buscarMedicionComposicionPorId(id);
+
+      sets.push(`actualizado_por = ${add(usuarioId ?? null)}`);
+      sets.push('updated_at = now()');
+
+      const { rows } = await query(
+        `update mediciones_composicion_corporal
+            set ${sets.join(', ')}
+          where id = ${add(id)} and eliminado_en is null
+          returning id`,
+        params
+      );
+      return rows[0] ? buscarMedicionComposicionPorId(id) : null;
+    },
+
+    async eliminar(id, usuarioId) {
+      if (!esUUID(id)) return false;
+      const { rows } = await query(
+        `update mediciones_composicion_corporal
+            set eliminado_en = now(),
+                actualizado_por = $2,
+                updated_at = now()
+          where id = $1 and eliminado_en is null
+          returning id`,
+        [id, usuarioId ?? null]
+      );
+      return Boolean(rows[0]);
     },
   },
 };

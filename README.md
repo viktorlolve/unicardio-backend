@@ -32,7 +32,9 @@ Mapeos relevantes al esquema real:
 - `usuarios.cargo` se deriva de `rol` en `src/utils/serializar.js`.
 - Errores PostgreSQL (`23505`, `23503`, `23514`, `22P02`) se traducen a respuestas HTTP claras en `src/middlewares/errorHandler.js`.
 
-> Las migraciones antiguas de `backend/migrations/` quedaron obsoletas frente a `cardiologia-schema.sql` y se retiraron. Las migraciones versionadas desde 2026-12-15 están en `backend/migrations/`; la última (`2026-12-17-fase4-6-usuarios-agenda-notificaciones-biometria.sql`) añade `usuarios.es_admin`, `usuarios.notificaciones_push_estado`, `agenda_bloqueos`, `notificaciones`, la categoría `biometria` y el tipo “Composición corporal”. Fue aplicada en Supabase el 2026-12-17 y el Dr. Enrique Bujanda quedó como primer `es_admin`; el modo demo ya las incluye en el seed.
+> Las migraciones antiguas de `backend/migrations/` quedaron obsoletas frente a `cardiologia-schema.sql` y se retiraron. Las migraciones versionadas desde 2026-12-15 están en `backend/migrations/`:
+> - `2026-12-17-fase4-6-usuarios-agenda-notificaciones-biometria.sql`: añade `usuarios.es_admin`, `usuarios.notificaciones_push_estado`, `agenda_bloqueos`, `notificaciones`, la categoría `biometria` y el tipo “Composición corporal”. Aplicada en Supabase el 2026-12-17; el Dr. Enrique Bujanda quedó como primer `es_admin`.
+> - `2026-12-28-mediciones-composicion-corporal.sql`: añade la tabla clínica `mediciones_composicion_corporal` (15 valores, `notas`, `origen`, auditoría y soft-delete). Idempotente y aplicada en Supabase el 2026-12-28 (0 filas en la base real). El modo demo ya la incluye en el seed (3 mediciones para María González).
 
 ## Variables de entorno
 
@@ -67,7 +69,7 @@ src/
 ├── middlewares/            JWT, roles y manejo centralizado de errores
 ├── repositories/           index.js (selección), demo.js, postgres.js
 ├── routes/                 Routers de Express
-├── services/               Integración con Supabase Storage (URLs firmadas)
+├── services/               Supabase Storage (URLs firmadas) y PDF de composición corporal
 ├── utils/                  Acceso, fechas, serialización y errores
 ├── app.js
 └── server.js
@@ -113,6 +115,17 @@ Flujo de carga (solo médico, `POST /api/documentos/url-carga`):
 
 `GET /api/documentos/estado-storage` informa `{ archivos: boolean, max_bytes }` para que el frontend muestre el selector de archivos cuando Storage está disponible. En modo demo o sin credenciales de Storage se mantiene el registro con un enlace externo opcional.
 
+## Composición corporal
+
+Las mediciones de composición corporal viven en la tabla clínica `mediciones_composicion_corporal` (no en el JSONB `estudios`). Columnas de datos: `peso_kg`, `imc`, `grasa_corporal_pct`, `grasa_visceral_indice`, `grasa_subcutanea_pct`, `masa_libre_grasa_kg`, `masa_muscular_kg`, `masa_muscular_esqueletica_pct`, `agua_corporal_total_pct`, `masa_osea_kg`, `proteinas_pct`, `metabolismo_basal_kcal`, `edad_metabolica_anios`, `complexion` y `frecuencia_cardiaca_reposo_lpm`, más `fecha`, `notas`, `origen` (`manual` por defecto, `importacion_pdf` reservado), `registrado_por`, `actualizado_por` y `eliminado_en`.
+
+- Definiciones canónicas, límites de captura y rangos de referencia en `src/utils/composicionCorporal.js`. Solo IMC (18.5–24.9), grasa visceral (1–9) y agua corporal total (50–65 %) tienen rango y se marcan como `fuera_de_rango`; el resto no tiene rango fijo.
+- Endpoints (montados en `/api/composicion-corporal`):
+  - `GET /`: el paciente obtiene solo sus mediciones; médico y staff deben indicar un `paciente_id` visible (el médico sin parámetro se limita a sus pacientes visibles y el staff obtiene todas).
+  - `POST /`, `PATCH /:id`, `DELETE /:id`: solo médico y staff; se exige al menos un valor de medición (al crear y tras un `PATCH`); eliminar es borrado lógico. Al crear se notifica al paciente (`tipo: 'nueva_medicion_corporal'`, `ruta: '/paciente/composicion-corporal'`).
+  - `GET /:id/pdf`: devuelve el informe PDF (paciente dueño o médico/staff con acceso). El PDF lo genera `src/services/pdfComposicionCorporal.js` con PDFKit (encabezado de marca, panel del paciente, tarjetas destacadas, tabla agrupada de los 15 valores, notas e historial de las últimas 8 tomas).
+- El botón “Importar desde PDF” del frontend es solo un placeholder: no sube ni interpreta archivos.
+
 ## Smoke test
 
 Con la API corriendo:
@@ -121,7 +134,7 @@ Con la API corriendo:
 node scripts/smoke.mjs
 ```
 
-Verifica login de los tres roles, dashboard, pacientes, reserva y confirmación de citas, bloqueo de doble reserva, carga de resultados con detección de valores fuera de rango, documentos, chat y la regla de visibilidad.
+Verifica login de los tres roles, dashboard, pacientes, reserva y confirmación de citas, bloqueo de doble reserva, carga de resultados con detección de valores fuera de rango, documentos, chat, la regla de visibilidad y la Fase 6.1 de composición corporal (listado, CRUD, permisos, rangos, PDF, notificación y borrado lógico). En modo demo pasa 69/69.
 
 > El smoke test **modifica los datos demo** (y en PostgreSQL crea registros reales). Reiniciar el backend restaura el seed original en modo demo.
 

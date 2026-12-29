@@ -117,6 +117,36 @@ const enrichEstudio = (estudio) => {
   };
 };
 
+const CAMPOS_MEDICION_CC = [
+  'peso_kg',
+  'imc',
+  'grasa_corporal_pct',
+  'grasa_visceral_indice',
+  'grasa_subcutanea_pct',
+  'masa_libre_grasa_kg',
+  'masa_muscular_kg',
+  'masa_muscular_esqueletica_pct',
+  'agua_corporal_total_pct',
+  'masa_osea_kg',
+  'proteinas_pct',
+  'metabolismo_basal_kcal',
+  'edad_metabolica_anios',
+  'complexion',
+  'frecuencia_cardiaca_reposo_lpm',
+];
+
+const enrichMedicionComposicion = (medicion) => {
+  if (!medicion) return null;
+  const usuario = medicion.registrado_por
+    ? db.usuarios.find((u) => u.id === medicion.registrado_por)
+    : null;
+  return {
+    ...medicion,
+    fecha: fechaDiaSQL(medicion.fecha),
+    registrado_por_nombre: usuario?.nombre ?? null,
+  };
+};
+
 const enrichMensaje = (mensaje) => {
   if (!mensaje) return null;
   const autor = db.usuarios.find((u) => u.id === mensaje.autor_id);
@@ -1448,6 +1478,83 @@ export const demoRepo = {
       estudio.modificado_por = usuarioId ?? null;
       estudio.updated_at = ahoraISO();
       return enrichEstudio(estudio);
+    },
+  },
+
+  composicionCorporal: {
+    async listar(filtros = {}) {
+      const { pacienteId, pacienteIds } = filtros;
+      const ids = pacienteIds ? new Set(pacienteIds) : null;
+      let mediciones = (db.mediciones_composicion_corporal ?? []).filter(activo);
+      if (pacienteId) {
+        mediciones = mediciones.filter((m) => m.paciente_id === pacienteId);
+      }
+      if (ids) mediciones = mediciones.filter((m) => ids.has(m.paciente_id));
+      mediciones = mediciones
+        .slice()
+        .sort(
+          (a, b) =>
+            String(b.fecha ?? '').localeCompare(String(a.fecha ?? '')) ||
+            new Date(b.created_at) - new Date(a.created_at)
+        );
+      return mediciones.map(enrichMedicionComposicion);
+    },
+
+    async buscarPorId(id) {
+      return enrichMedicionComposicion(
+        (db.mediciones_composicion_corporal ?? []).find(
+          (m) => m.id === id && activo(m)
+        ) ?? null
+      );
+    },
+
+    async crear(datos) {
+      const ahora = ahoraISO();
+      const medicion = {
+        id: randomUUID(),
+        paciente_id: datos.paciente_id,
+        fecha: fechaDiaSQL(datos.fecha) ?? fechaVenezuela(),
+        ...Object.fromEntries(
+          CAMPOS_MEDICION_CC.map((clave) => [clave, datos[clave] ?? null])
+        ),
+        notas: datos.notas ?? null,
+        origen: datos.origen === 'importacion_pdf' ? 'importacion_pdf' : 'manual',
+        registrado_por: datos.registrado_por ?? null,
+        actualizado_por: null,
+        created_at: ahora,
+        updated_at: ahora,
+        eliminado_en: null,
+      };
+      db.mediciones_composicion_corporal.push(medicion);
+      return enrichMedicionComposicion(medicion);
+    },
+
+    async actualizar(id, campos, usuarioId) {
+      const medicion = (db.mediciones_composicion_corporal ?? []).find(
+        (m) => m.id === id && activo(m)
+      );
+      if (!medicion) return null;
+      for (const clave of CAMPOS_MEDICION_CC) {
+        if (campos[clave] !== undefined) medicion[clave] = campos[clave];
+      }
+      if (campos.fecha !== undefined) {
+        medicion.fecha = fechaDiaSQL(campos.fecha) ?? medicion.fecha;
+      }
+      if (campos.notas !== undefined) medicion.notas = campos.notas;
+      medicion.actualizado_por = usuarioId ?? null;
+      medicion.updated_at = ahoraISO();
+      return enrichMedicionComposicion(medicion);
+    },
+
+    async eliminar(id, usuarioId) {
+      const medicion = (db.mediciones_composicion_corporal ?? []).find(
+        (m) => m.id === id && activo(m)
+      );
+      if (!medicion) return false;
+      medicion.eliminado_en = ahoraISO();
+      medicion.actualizado_por = usuarioId ?? null;
+      medicion.updated_at = ahoraISO();
+      return true;
     },
   },
 };

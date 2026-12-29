@@ -530,6 +530,93 @@ export function crearDatosDemo() {
     }),
   ];
 
+  // ── Mediciones de composición corporal (bioimpedancia) ───────────────────
+  const medicionCorporal = (n, pacienteId, dias, datos, notas) => ({
+    id: uid(n),
+    paciente_id: uid(pacienteId),
+    fecha: dia(dias),
+    ...datos,
+    notas,
+    origen: 'manual',
+    registrado_por: uid(1),
+    actualizado_por: uid(1),
+    created_at: ahora,
+    updated_at: ahora,
+    eliminado_en: null,
+  });
+
+  const mediciones_composicion_corporal = [
+    medicionCorporal(
+      1301,
+      401,
+      -90,
+      {
+        peso_kg: 78.4,
+        imc: 27.1,
+        grasa_corporal_pct: 33.5,
+        grasa_visceral_indice: 10,
+        grasa_subcutanea_pct: 27.6,
+        masa_libre_grasa_kg: 52.1,
+        masa_muscular_kg: 33.8,
+        masa_muscular_esqueletica_pct: 38.4,
+        agua_corporal_total_pct: 47.2,
+        masa_osea_kg: 2.6,
+        proteinas_pct: 18.2,
+        metabolismo_basal_kcal: 1410,
+        edad_metabolica_anios: 52,
+        complexion: 'Robusta',
+        frecuencia_cardiaca_reposo_lpm: 76,
+      },
+      'Evaluación inicial en consulta de cardiología. Inicia plan de alimentación y actividad física.'
+    ),
+    medicionCorporal(
+      1302,
+      401,
+      -45,
+      {
+        peso_kg: 76.2,
+        imc: 26.3,
+        grasa_corporal_pct: 31.8,
+        grasa_visceral_indice: 9,
+        grasa_subcutanea_pct: 25.9,
+        masa_libre_grasa_kg: 52.0,
+        masa_muscular_kg: 34.9,
+        masa_muscular_esqueletica_pct: 39.3,
+        agua_corporal_total_pct: 48.5,
+        masa_osea_kg: 2.6,
+        proteinas_pct: 18.6,
+        metabolismo_basal_kcal: 1425,
+        edad_metabolica_anios: 49,
+        complexion: 'Robusta',
+        frecuencia_cardiaca_reposo_lpm: 72,
+      },
+      'Control a las 6 semanas. Buena adherencia al plan; descenso sostenido de peso y grasa visceral.'
+    ),
+    medicionCorporal(
+      1303,
+      401,
+      -5,
+      {
+        peso_kg: 73.8,
+        imc: 25.4,
+        grasa_corporal_pct: 30.1,
+        grasa_visceral_indice: 8,
+        grasa_subcutanea_pct: 24.3,
+        masa_libre_grasa_kg: 51.6,
+        masa_muscular_kg: 36.1,
+        masa_muscular_esqueletica_pct: 40.8,
+        agua_corporal_total_pct: 50.3,
+        masa_osea_kg: 2.7,
+        proteinas_pct: 19.1,
+        metabolismo_basal_kcal: 1450,
+        edad_metabolica_anios: 46,
+        complexion: 'Normal',
+        frecuencia_cardiaca_reposo_lpm: 68,
+      },
+      'Control reciente. Hidratación en rango y grasa visceral dentro de referencia. Continuar seguimiento.'
+    ),
+  ];
+
   // ── Citas de laboratorio (por día, cupo diario) ──────────────────────────
   const citaLaboratorio = (n, pacienteId, dias, estado = 'confirmada') => ({
     id: uid(n),
@@ -572,5 +659,6 @@ export function crearDatosDemo() {
     tipos_estudio,
     estudios,
     estudio_adjuntos: [],
+    mediciones_composicion_corporal,
   };
 }

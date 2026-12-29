@@ -1,4 +1,5 @@
 import { fechaDiaAPI, fechaDiaSQL } from './fechas.js';
+import { CAMPOS_COMPOSICION, clavesFueraDeRango } from './composicionCorporal.js';
 
 /**
  * Serializadores puros: transforman filas (con relaciones ya cargadas por el
@@ -278,6 +279,40 @@ export function examenResumen(
     solicitante: medicoResumen(solicitante),
     parametros,
     resultados,
+  };
+}
+
+/**
+ * Contrato JSON de una medición de composición corporal. Normaliza los
+ * numéricos (pg devuelve `numeric` como string), la fecha como día sin hora y
+ * agrega `fuera_de_rango` con las claves que ameritan alerta clínica.
+ */
+export function medicionComposicionResumen(medicion) {
+  if (!medicion) return null;
+  const {
+    registrado_por_usuario: _registradoPorUsuario,
+    paciente: _paciente,
+    ...resto
+  } = medicion;
+  const normalizada = { ...resto, fecha: fechaDiaAPI(medicion.fecha) };
+  for (const campo of CAMPOS_COMPOSICION) {
+    if (campo.tipo === 'texto') {
+      const texto = medicion[campo.clave];
+      normalizada[campo.clave] =
+        texto === null || texto === undefined || String(texto).trim() === ''
+          ? null
+          : String(texto).trim();
+    } else {
+      normalizada[campo.clave] = numeroONull(medicion[campo.clave]);
+    }
+  }
+  return {
+    ...normalizada,
+    registrado_por_nombre:
+      medicion.registrado_por_usuario?.nombre ??
+      medicion.registrado_por_nombre ??
+      null,
+    fuera_de_rango: clavesFueraDeRango(normalizada),
   };
 }
 

@@ -23,6 +23,19 @@ async function pedir(ruta, { method = 'GET', body, token } = {}) {
   return { status: res.status, json };
 }
 
+async function pedirBinario(ruta, { token } = {}) {
+  const res = await fetch(`${BASE}${ruta}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  const buf = Buffer.from(await res.arrayBuffer());
+  return {
+    status: res.status,
+    contentType: res.headers.get('content-type') || '',
+    bytes: buf.length,
+    magic: buf.subarray(0, 5).toString('latin1'),
+  };
+}
+
 const login = async (email, password) => {
   const { status, json } = await pedir('/auth/login', {
     method: 'POST',
@@ -471,6 +484,252 @@ const main = async () => {
   ok(
     'estudios/ultimo devuelve datos null si no hay estudio previo del tipo',
     ultimoVacio
+  );
+
+  // ── Fase 9: composición corporal (tabla dedicada) ───────────────────────
+  const ccPaciente = await pedir('/composicion-corporal', { token: paciente.token });
+  const listaPaciente = ccPaciente.json.datos ?? [];
+  ok(
+    'composición corporal: paciente ve sus mediciones',
+    ccPaciente.status === 200 &&
+      listaPaciente.length >= 3 &&
+      listaPaciente.every(
+        (m) => typeof m.fecha === 'string' && Array.isArray(m.fuera_de_rango)
+      )
+  );
+  ok(
+    'composición corporal: orden descendente por fecha',
+    listaPaciente.length > 1 &&
+      new Date(listaPaciente[0].fecha) > new Date(listaPaciente[listaPaciente.length - 1].fecha)
+  );
+  ok(
+    'composición corporal: valores, complexión y estado clínico de la última toma',
+    listaPaciente[0]?.peso_kg === 73.8 &&
+      listaPaciente[0]?.imc === 25.4 &&
+      listaPaciente[0]?.complexion === 'Normal' &&
+      listaPaciente[0]?.frecuencia_cardiaca_reposo_lpm === 68 &&
+      listaPaciente[0]?.registrado_por_nombre === 'Dr. Enrique Bujanda' &&
+      listaPaciente[0]?.fuera_de_rango.includes('imc') &&
+      !listaPaciente[0]?.fuera_de_rango.includes('grasa_visceral_indice') &&
+      !listaPaciente[0]?.fuera_de_rango.includes('agua_corporal_total_pct')
+  );
+
+  const maria = pacientes.json.datos.find((p) => String(p.nombre).includes('María'));
+  const jose = pacientes.json.datos.find((p) => String(p.nombre).includes('José'));
+  ok('composición corporal: pacientes demo localizados', Boolean(maria && jose));
+  const ccMedico = await pedir(`/composicion-corporal?paciente_id=${maria.id}`, {
+    token: medico.token,
+  });
+  ok(
+    'composición corporal: médico lista por paciente_id',
+    ccMedico.status === 200 && (ccMedico.json.datos ?? []).length >= 3
+  );
+  const ccJoseVacio = await pedir(`/composicion-corporal?paciente_id=${jose.id}`, {
+    token: medico.token,
+  });
+  ok(
+    'composición corporal: estado vacío para paciente sin mediciones',
+    ccJoseVacio.status === 200 && (ccJoseVacio.json.datos ?? []).length === 0
+  );
+  const ccPacienteAjeno = await pedir(`/composicion-corporal?paciente_id=${jose.id}`, {
+    token: paciente.token,
+  });
+  ok('composición corporal: paciente no accede a otro paciente (403)', ccPacienteAjeno.status === 403);
+
+  const medicionDemo = {
+    paciente_id: jose.id,
+    fecha: '2026-01-15',
+    peso_kg: 80.5,
+    imc: 31.2,
+    grasa_corporal_pct: 28.4,
+    grasa_visceral_indice: 12,
+    grasa_subcutanea_pct: 22.1,
+    masa_libre_grasa_kg: 57.6,
+    masa_muscular_kg: 35.2,
+    masa_muscular_esqueletica_pct: 41.5,
+    agua_corporal_total_pct: 46.8,
+    masa_osea_kg: 2.9,
+    proteinas_pct: 17.4,
+    metabolismo_basal_kcal: 1620,
+    edad_metabolica_anios: 48,
+    complexion: 'Robusta',
+    frecuencia_cardiaca_reposo_lpm: 74,
+    notas: 'Medición de prueba automática.',
+  };
+  const ccCrear = await pedir('/composicion-corporal', {
+    method: 'POST',
+    token: medico.token,
+    body: medicionDemo,
+  });
+  const creada = ccCrear.json.datos;
+  ok(
+    'composición corporal: médico crea medición con los 15 valores',
+    ccCrear.status === 201 &&
+      Boolean(creada?.id) &&
+      creada.peso_kg === 80.5 &&
+      creada.edad_metabolica_anios === 48 &&
+      creada.frecuencia_cardiaca_reposo_lpm === 74 &&
+      creada.complexion === 'Robusta' &&
+      creada.origen === 'manual' &&
+      creada.registrado_por === medico.usuario.id &&
+      creada.registrado_por_nombre === 'Dr. Enrique Bujanda'
+  );
+  ok(
+    'composición corporal: marca valores fuera de rango de referencia',
+    Array.isArray(creada?.fuera_de_rango) &&
+      creada.fuera_de_rango.includes('imc') &&
+      creada.fuera_de_rango.includes('grasa_visceral_indice') &&
+      creada.fuera_de_rango.includes('agua_corporal_total_pct') &&
+      !creada.fuera_de_rango.includes('peso_kg') &&
+      !creada.fuera_de_rango.includes('grasa_corporal_pct')
+  );
+
+  const ccRangoInvalido = await pedir('/composicion-corporal', {
+    method: 'POST',
+    token: medico.token,
+    body: {
+      paciente_id: jose.id,
+      fecha: '2026-01-15',
+      imc: 999,
+      frecuencia_cardiaca_reposo_lpm: 12.5,
+    },
+  });
+  ok(
+    'composición corporal: rechaza valores fuera de rango de captura',
+    ccRangoInvalido.status === 400 &&
+      (ccRangoInvalido.json.detalles ?? []).some((d) => d.campo === 'imc') &&
+      (ccRangoInvalido.json.detalles ?? []).some(
+        (d) => d.campo === 'frecuencia_cardiaca_reposo_lpm'
+      )
+  );
+  const ccVacia = await pedir('/composicion-corporal', {
+    method: 'POST',
+    token: medico.token,
+    body: { paciente_id: jose.id, fecha: '2026-01-16', notas: 'sin valores' },
+  });
+  ok('composición corporal: exige al menos un valor', ccVacia.status === 400);
+  const ccPacienteCrea = await pedir('/composicion-corporal', {
+    method: 'POST',
+    token: paciente.token,
+    body: { paciente_id: maria.id, peso_kg: 70 },
+  });
+  ok('composición corporal: paciente no puede crear (403)', ccPacienteCrea.status === 403);
+
+  const ccPatch = await pedir(`/composicion-corporal/${creada.id}`, {
+    method: 'PATCH',
+    token: staff.token,
+    body: {
+      peso_kg: 79.9,
+      imc: 24.1,
+      complexion: 'Atlética',
+      edad_metabolica_anios: null,
+      notas: 'Actualizada por prueba.',
+    },
+  });
+  ok(
+    'composición corporal: bioanalista actualiza y limpia campos',
+    ccPatch.status === 200 &&
+      ccPatch.json.datos?.peso_kg === 79.9 &&
+      ccPatch.json.datos?.imc === 24.1 &&
+      ccPatch.json.datos?.complexion === 'Atlética' &&
+      ccPatch.json.datos?.edad_metabolica_anios === null &&
+      ccPatch.json.datos?.notas === 'Actualizada por prueba.' &&
+      !(ccPatch.json.datos?.fuera_de_rango ?? []).includes('imc')
+  );
+  const ccPatchInvalido = await pedir(`/composicion-corporal/${creada.id}`, {
+    method: 'PATCH',
+    token: medico.token,
+    body: { imc: 900 },
+  });
+  ok(
+    'composición corporal: PATCH valida rangos',
+    ccPatchInvalido.status === 400 &&
+      (ccPatchInvalido.json.detalles ?? []).some((d) => d.campo === 'imc')
+  );
+
+  const pdfPaciente = await pedirBinario(
+    `/composicion-corporal/${listaPaciente[0].id}/pdf`,
+    { token: paciente.token }
+  );
+  ok(
+    'composición corporal: paciente descarga su PDF',
+    pdfPaciente.status === 200 &&
+      pdfPaciente.contentType.includes('application/pdf') &&
+      pdfPaciente.magic === '%PDF-' &&
+      pdfPaciente.bytes > 2000
+  );
+  const pdfAjeno = await pedirBinario(`/composicion-corporal/${creada.id}/pdf`, {
+    token: paciente.token,
+  });
+  ok('composición corporal: paciente no descarga PDF ajeno (403)', pdfAjeno.status === 403);
+  const pdfMedico = await pedirBinario(`/composicion-corporal/${creada.id}/pdf`, {
+    token: medico.token,
+  });
+  ok(
+    'composición corporal: médico descarga PDF con historial',
+    pdfMedico.status === 200 && pdfMedico.magic === '%PDF-' && pdfMedico.bytes > 2000
+  );
+
+  const ccNueva = await pedir('/composicion-corporal', {
+    method: 'POST',
+    token: medico.token,
+    body: { paciente_id: maria.id, fecha: '2020-01-01', peso_kg: 70.2, complexion: 'Normal' },
+  });
+  ok(
+    'composición corporal: creación parcial válida',
+    ccNueva.status === 201 &&
+      ccNueva.json.datos?.peso_kg === 70.2 &&
+      ccNueva.json.datos?.complexion === 'Normal'
+  );
+  const notifs = await pedir('/notificaciones', { token: paciente.token });
+  ok(
+    'composición corporal: notifica al paciente al crear',
+    notifs.status === 200 &&
+      (notifs.json.datos ?? []).some(
+        (n) =>
+          n.tipo === 'nueva_medicion_corporal' &&
+          n.data?.medicion_id === ccNueva.json.datos?.id &&
+          n.data?.ruta === '/paciente/composicion-corporal'
+      )
+  );
+  const ccDeletePaciente = await pedir(`/composicion-corporal/${ccNueva.json.datos.id}`, {
+    method: 'DELETE',
+    token: paciente.token,
+  });
+  ok('composición corporal: paciente no puede eliminar (403)', ccDeletePaciente.status === 403);
+  const ccDelete = await pedir(`/composicion-corporal/${ccNueva.json.datos.id}`, {
+    method: 'DELETE',
+    token: medico.token,
+  });
+  ok(
+    'composición corporal: eliminación lógica',
+    ccDelete.status === 200 && ccDelete.json.datos?.eliminado === true
+  );
+  const ccDeleteRepetido = await pedir(`/composicion-corporal/${ccNueva.json.datos.id}`, {
+    method: 'DELETE',
+    token: medico.token,
+  });
+  ok('composición corporal: eliminar de nuevo devuelve 404', ccDeleteRepetido.status === 404);
+
+  const ccJoseDespues = await pedir(`/composicion-corporal?paciente_id=${jose.id}`, {
+    token: medico.token,
+  });
+  ok(
+    'composición corporal: la medición de José sigue visible',
+    ccJoseDespues.status === 200 &&
+      (ccJoseDespues.json.datos ?? []).length === 1 &&
+      ccJoseDespues.json.datos[0].id === creada.id
+  );
+  const ccDeleteJose = await pedir(`/composicion-corporal/${creada.id}`, {
+    method: 'DELETE',
+    token: medico.token,
+  });
+  const ccJoseVacioFinal = await pedir(`/composicion-corporal?paciente_id=${jose.id}`, {
+    token: medico.token,
+  });
+  ok(
+    'composición corporal: José vuelve a estado vacío tras eliminar',
+    ccDeleteJose.status === 200 && (ccJoseVacioFinal.json.datos ?? []).length === 0
   );
 
   console.log(fallos === 0 ? '\nTodo OK.' : `\n${fallos} prueba(s) fallaron.`);

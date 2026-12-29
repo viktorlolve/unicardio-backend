@@ -13,6 +13,7 @@ import publicoRoutes from './publico.routes.js';
 import citasLaboratorioRoutes from './citasLaboratorio.routes.js';
 import usuariosRoutes from './usuarios.routes.js';
 import notificacionesRoutes from './notificaciones.routes.js';
+import composicionCorporalRoutes from './composicionCorporal.routes.js';
 import {
   agendaBloqueosRouter,
   agendaRouter,
@@ -34,6 +35,7 @@ router.use('/conversaciones', chatRoutes);
 router.use('/laboratorio', laboratorioRoutes);
 router.use('/tipos-estudio', tiposEstudioRoutes);
 router.use('/estudios', estudiosRoutes);
+router.use('/composicion-corporal', composicionCorporalRoutes);
 router.use('/dashboard', dashboardRoutes);
 router.use('/usuarios', usuariosRoutes);
 router.use('/notificaciones', notificacionesRoutes);
